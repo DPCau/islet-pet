@@ -2,7 +2,7 @@
 
 > 在桌面顶部查看 AI 任务状态，让桌宠随任务进度变化。无需安装 AI 宿主即可使用，也能读取本机的 Codex 宠物包。
 
-**当前版本：v0.1.0 预览版 · macOS Apple 芯片（arm64）**
+**当前版本：v0.1.1 预览版 · macOS Apple 芯片（arm64）**
 
 [GitHub Releases](https://github.com/DPCau/islet-pet/releases) · [安装说明](#安装-macos-预览版) · [从源码运行](#快速开始macos)
 
@@ -23,7 +23,7 @@
 
 ## 安装 macOS 预览版
 
-1. 在 [GitHub Releases](https://github.com/DPCau/islet-pet/releases) 的 v0.1.0 资源中选择 `Islet-Pet-0.1.0-macOS-arm64.dmg`（仅 Apple 芯片，不支持 Intel Mac）。同目录的 `.sha256` 可用 `shasum -a 256 -c Islet-Pet-0.1.0-macOS-arm64.dmg.sha256` 校验下载。
+1. 在 [GitHub Releases](https://github.com/DPCau/islet-pet/releases) 的 v0.1.1 资源中选择 `Islet-Pet-0.1.1-macOS-arm64.dmg`（仅 Apple 芯片，不支持 Intel Mac）。同目录的 `.sha256` 可用 `shasum -a 256 -c Islet-Pet-0.1.1-macOS-arm64.dmg.sha256` 校验下载。
 2. 打开 DMG，把 **Islet Pet** 拖到 **应用程序**，再从应用程序目录启动。无需安装或配置 AI 宿主即可使用。
 3. 此预览版**未用 Developer ID 签名，也未公证**。如 macOS 阻止首次启动，请先确认来源和校验值；仅在信任该下载时，前往「系统设置 → 隐私与安全性」选择「仍要打开」。不需要关闭系统安全功能。
 
@@ -56,9 +56,11 @@ cd apps/desktop && ./node_modules/.bin/tauri dev
 
 - `~/.islet-pet/settings.json`（保存偏好时创建；在 Unix 上权限为 0600）
 - `~/.islet-pet/runtime/ingress.json`（0600，含端口、token、pid）
-- 日志：`~/.islet-pet/logs/hook.log`（hook 转发诊断）
+- 日志：`~/.islet-pet/logs/hook.log`（仅在 hook 转发失败时写入；若入口返回非 2xx，只记录 HTTP 状态码，不记录响应正文或 token）
 
 > 应用使用 `target/debug/islet-pet-desktop` 直接运行时加载的是上一次构建时内嵌的前端产物；改过前端后请重新执行 `build` 与 `cargo build -p islet-pet-desktop`。
+
+当前源码中，关闭「设置」只会隐藏窗口。可从展开的灵动岛重新打开，也可双击桌宠。若在设置中关掉了两个浮窗，再次点击 macOS 程序坞中的应用图标即可找回设置，不会自动开启浮窗。
 
 ### 不装任何宿主，先看效果
 
@@ -75,6 +77,18 @@ curl -fsS -X POST "http://127.0.0.1:$PORT/v1/events" \
 ```
 
 事件类型与字段见 [架构与事件协议](docs/architecture.md)；健康检查：`GET /v1/health`（免鉴权）。
+
+### 验证无宿主运行（macOS）
+
+在已登录的 macOS 图形会话中，可用 Node.js 22 对实际桌面程序运行一轮隔离检查：
+
+```bash
+pnpm --filter @islet-pet/desktop build
+cargo build --locked -p islet-pet-desktop -p islet-hook
+node scripts/smoke-macos.mjs
+```
+
+脚本用临时应用数据和空宿主目录启动实例，检查端口冲突回退、鉴权、批量事件校验与去重，以及阻塞提问的答复、撤销和超时。它还运行真实的 `islet-hook`：应用未启动时静默退出；应用运行时由 shim 读取实际端口和 token，把两个宿主的模拟事件送进桌面应用，不等待或回传权限决定。可选位置参数依次为桌面程序、shim 路径；默认在桌面程序旁查找 shim。脚本结束后停止隔离实例，不改宿主配置、不输出 token，也不代替窗口交互或真实宿主验收。
 
 ## 接入 AI 宿主（可选）
 
@@ -127,7 +141,7 @@ docs/                   架构与事件协议、宠物包格式、发布说明�
 
 ## 已知限制
 
-- v0.1.0 预览版仅提供 Apple 芯片 Mac 安装包，未签名或公证；不提供 Intel Mac、Windows 或 Linux 安装包。
+- v0.1.1 预览版仅提供 Apple 芯片 Mac 安装包，未签名或公证；不提供 Intel Mac、Windows 或 Linux 安装包。
 - 宿主接入的测试使用隔离配置和模拟 hook 输入。不同宿主版本是否加载 hook、发送哪些事件，以实际行为为准。
 - DSH 仅检测安装状态，不自动采集会话事件。原生 hook 不回传应用内的答复。
 
@@ -137,7 +151,7 @@ docs/                   架构与事件协议、宠物包格式、发布说明�
 | --- | --- |
 | [架构与事件协议](docs/architecture.md) | 组件、数据流、本地 HTTP 接口与事件字段 |
 | [Codex 宠物包格式](docs/pet-format.md) | 清单、图集布局、动画帧与读取规则 |
-| [v0.1.0 发布说明](docs/releases/v0.1.0.md) | 预览版安装与兼容性说明 |
+| [v0.1.1 发布说明](docs/releases/v0.1.1.md) | 本次稳定性更新与兼容性说明 |
 
 ## 设计原则
 
@@ -146,3 +160,7 @@ docs/                   架构与事件协议、宠物包格式、发布说明�
 3. **非侵入**：只改用户明确授权的宿主配置；只增删自己的带标记条目；原子写入、保留权限、先备份、可一键卸载；应用没运行时 hook 快速退出 0。
 4. **不依赖平台特性**：没有刘海就顶部居中；没有 Codex 就用内置原创宠物。
 5. **本地优先**：事件只走本机回环地址，token 每次启动轮换（0600）；默认无遥测、无云依赖。
+
+## 许可
+
+本项目以 MIT 许可证发布，详见 [LICENSE](LICENSE)。
