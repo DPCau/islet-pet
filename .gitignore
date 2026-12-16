@@ -1,0 +1,143 @@
+# ──────────────────────────────────────────────────────────────
+# Islet Pet · .gitignore
+# 原则：只忽略生成物 / 本机状态 / 密钥；源码、锁文件、文档一律提交。
+# ──────────────────────────────────────────────────────────────
+
+# ── 操作系统 ──────────────────────────────────────────────────
+.DS_Store
+.DS_Store?
+.AppleDouble
+.LSOverride
+._*
+.Spotlight-V100
+.Trashes
+.fseventsd
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+*~
+*.swp
+*.swo
+
+# ── 编辑器 / IDE ──────────────────────────────────────────────
+.idea/
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json.example
+!.vscode/tasks.json.example
+*.iml
+*.code-workspace
+.history/
+
+# ── 环境变量 / 密钥 / 签名材料 ────────────────────────────────
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p8
+*.p12
+*.pfx
+*.cer
+*.mobileprovision
+*.provisionprofile
+*.asc
+tauri-updater.key
+secrets/
+*.keystore
+
+# ── Node / 前端（pnpm + Vite + React + TS）────────────────────
+node_modules/
+.pnpm-store/
+.npm/
+.yarn/
+dist/
+dist-ssr/
+out/
+.vite/
+.turbo/
+*.tsbuildinfo
+.eslintcache
+.stylelintcache
+coverage/
+.nyc_output/
+playwright-report/
+test-results/
+blob-report/
+.vitest/
+
+# ── Rust / Tauri ──────────────────────────────────────────────
+# 说明：Cargo.lock 属于应用锁文件，必须提交，不要加进来。
+target/
+**/*.rs.bk
+*.pdb
+*.profraw
+*.profdata
+lcov.info
+**/gen/schemas/
+.tauri/
+
+# ── 打包 / 发布产物 ───────────────────────────────────────────
+release/
+*.dmg
+*.pkg
+*.msi
+*.msix
+*.app
+*.AppImage
+*.deb
+*.rpm
+*.snap
+*.flatpak
+*.exe
+*.blockmap
+*.sig
+latest.json
+
+# ── 运行时数据 / 日志 / 本地数据库 ────────────────────────────
+*.log
+logs/
+*.sqlite
+*.sqlite-journal
+*.sqlite-wal
+*.sqlite-shm
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+!**/fixtures/**/*.sqlite
+!**/fixtures/**/*.db
+.islet-pet/
+.cache/
+.tmp/
+tmp/
+*.tmp
+*.bak
+*.orig
+*.rej
+
+# ── Python（资源流水线 / 脚本，uv 管理）───────────────────────
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.uv-cache/
+
+# ── 多智能体协作与本机 AI 工具状态 ───────────────────────────
+# 黑板按 AGENTS.md 约定永远不进 git，只允许追加。
+.agents/blackboard.md
+# 本机接入页截图可能显示用户目录。
+/docs/assets/settings-hosts.png
+.agents/blackboard.md.*
+.agents/*.local.*
+.agents/tmp/
+.claude/settings.local.json
+.cursor/*.local.json
+.dsh/
+
+# ── 本机宿主 hook 的测试残留 ──────────────────────────────────
+# 集成测试若写临时 hook 目录，请落到 .tmp/ 下（已被忽略）。

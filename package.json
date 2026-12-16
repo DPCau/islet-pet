@@ -1,0 +1,11 @@
+{
+  "name": "islet-pet-workspace",
+  "private": true,
+  "version": "0.1.0",
+  "packageManager": "pnpm@10.18.0",
+  "scripts": {
+    "dev": "pnpm --filter @islet-pet/desktop dev",
+    "build": "pnpm --filter @islet-pet/desktop build",
+    "tauri": "pnpm --filter @islet-pet/desktop tauri"
+  }
+}
