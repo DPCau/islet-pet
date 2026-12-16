@@ -141,7 +141,7 @@ docs/                   架构与事件协议、宠物包格式、发布说明�
 
 ## 已知限制
 
-- v0.1.1 预览版仅提供 Apple 芯片 Mac 安装包，未签名或公证；不提供 Intel Mac、Windows 或 Linux 安装包。
+- v0.1.1 预览版仅提供 Apple 芯片 Mac 安装包，未用 Developer ID 签名或公证；不提供 Intel Mac、Windows 或 Linux 安装包。
 - 宿主接入的测试使用隔离配置和模拟 hook 输入。不同宿主版本是否加载 hook、发送哪些事件，以实际行为为准。
 - DSH 仅检测安装状态，不自动采集会话事件。原生 hook 不回传应用内的答复。
 
