@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "pnpm --filter @islet-pet/desktop dev",
     "build": "pnpm --filter @islet-pet/desktop build",
-    "tauri": "pnpm --filter @islet-pet/desktop tauri"
+    "tauri": "pnpm --filter @islet-pet/desktop tauri",
+    "package:macos": "node scripts/package-macos.mjs"
   }
 }

@@ -1,0 +1,45 @@
+name: macOS 构建检查
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: 安装 Rust 工具链
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt
+          rustup default stable
+
+      - name: 安装锁定的前端依赖
+        run: pnpm install --frozen-lockfile
+
+      - name: 生成前端资源
+        run: pnpm --filter @islet-pet/desktop build
+
+      - name: 验证 Rust 格式和工作区测试
+        run: |
+          cargo fmt --all -- --check
+          cargo test --workspace --locked
+
+      - name: 编译桌面应用和 hook 程序
+        run: cargo build --locked -p islet-pet-desktop -p islet-hook

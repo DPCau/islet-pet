@@ -77,6 +77,7 @@ target/
 lcov.info
 **/gen/schemas/
 .tauri/
+/apps/desktop/src-tauri/binaries/
 
 # ── 打包 / 发布产物 ───────────────────────────────────────────
 release/

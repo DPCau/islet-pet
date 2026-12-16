@@ -131,6 +131,7 @@ export function Settings() {
   const [pets, setPets] = useState<PetPack[]>([]);
   const [petImages, setPetImages] = useState<Record<string, PetImage>>({});
   const [hookCommand, setHookCommand] = useState("");
+  const [hookError, setHookError] = useState("");
   const [toast, setToast] = useState<Toast | null>(null);
   const toastTimer = useRef<number | undefined>(undefined);
 
@@ -165,7 +166,7 @@ export function Settings() {
 
   useEffect(() => {
     api.runtime().then(setRuntime).catch(() => undefined);
-    api.hookCommand().then(setHookCommand).catch(() => undefined);
+    api.hookCommand().then(setHookCommand).catch((error) => setHookError(String(error)));
     void refreshHosts();
     api
       .pets()
@@ -542,11 +543,12 @@ export function Settings() {
                 </div>
                 <div className="row" style={{ paddingTop: 11, paddingBottom: 12 }}>
                   <div className="ingress-box" style={{ width: "100%" }}>
-                    <code>{hookCommand || "正在查找 hook 程序…"}</code>
+                     <code>{hookCommand || hookError || "正在查找 hook 程序…"}</code>
                     <button
                       type="button"
-                      className="copy-btn"
-                      onClick={() => hookCommand && void copy(hookCommand)}
+                       className="copy-btn"
+                       disabled={!hookCommand}
+                       onClick={() => hookCommand && void copy(hookCommand)}
                     >
                       复制
                     </button>

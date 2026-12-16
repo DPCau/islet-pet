@@ -5,7 +5,6 @@ use islet_core::HostId;
 use islet_hosts::{HostDescriptor, HostError};
 use serde::Serialize;
 use serde_json::Value;
-use std::path::PathBuf;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -148,7 +147,7 @@ fn view(raw: HostDescriptor) -> HostView {
 }
 
 pub fn list() -> Vec<HostView> {
-    islet_hosts::detect_all(&host_home(), &shim_command())
+    islet_hosts::detect_all(&host_home(), "")
         .into_iter()
         .map(view)
         .collect()
@@ -160,9 +159,17 @@ pub fn set_enabled(host_id: &str, enabled: bool) -> Result<HostView, String> {
     if id == HostId::Generic {
         return Err("通用宿主不需要安装配置".to_string());
     }
+    if id == HostId::Dsh {
+        return Err("当前版本仅检测 DSH，未提供自动接入。".to_string());
+    }
     let home = host_home();
     let backup_root = crate::settings::data_dir().join("backups");
-    islet_hosts::set_enabled(&home, id, enabled, &shim_command(), &backup_root)
+    let command = if enabled {
+        shim_command()?
+    } else {
+        String::new()
+    };
+    islet_hosts::set_enabled(&home, id, enabled, &command, &backup_root)
         .map_err(host_error_message)?;
     list()
         .into_iter()
@@ -172,9 +179,6 @@ pub fn set_enabled(host_id: &str, enabled: bool) -> Result<HostView, String> {
 
 fn host_error_message(error: HostError) -> String {
     match error {
-        HostError::Unsupported { host, .. } if host == "dsh" => {
-            "当前版本仅检测 DSH，未提供自动接入。".to_string()
-        }
         HostError::NotDetected { host } => {
             format!("未检测到 {host}，无法写入 hook。请先安装并启动一次宿主。")
         }
@@ -182,31 +186,39 @@ fn host_error_message(error: HostError) -> String {
     }
 }
 
-pub fn shim_command() -> String {
+pub fn shim_command() -> Result<String, String> {
     if let Ok(value) = std::env::var("ISLET_PET_HOOK") {
         if !value.trim().is_empty() {
-            return value;
+            return Ok(value);
         }
     }
-    let mut path = std::env::current_exe()
+    // A mount inside an AppImage disappears when the app exits. Never store
+    // such a path in the host's persistent configuration.
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("APPIMAGE").is_some() {
+        return Err(
+            "AppImage 内的 hook 路径不持久。请使用 deb 安装包，或用 ISLET_PET_HOOK 指定持久路径。"
+                .to_string(),
+        );
+    }
+    let path = std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(|dir| dir.join(executable_name())))
         .filter(|candidate| candidate.is_file())
-        .unwrap_or_else(|| {
-            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("../../../target/debug")
-                .join(executable_name())
-        });
-    if !path.is_absolute() {
-        path = std::env::current_dir()
-            .unwrap_or_else(|_| PathBuf::from("."))
-            .join(path);
-    }
-    let display = path.to_string_lossy();
-    if display.contains(' ') {
-        format!("\"{display}\"")
-    } else {
-        display.into_owned()
+        .ok_or_else(|| {
+            "未找到同目录的 islet-hook；请构建 hook，或使用包含 hook 的应用包。".to_string()
+        })?;
+    let display = path
+        .to_str()
+        .ok_or_else(|| "hook 路径不是有效的 UTF-8。".to_string())?;
+    #[cfg(unix)]
+    return Ok(format!("'{}'", display.replace('\'', "'\\''")));
+    #[cfg(windows)]
+    {
+        if display.contains('%') || display.contains('!') {
+            return Err("hook 路径含有 % 或 !，请移动到不含这些字符的目录。".to_string());
+        }
+        Ok(format!("\"{display}\""))
     }
 }
 

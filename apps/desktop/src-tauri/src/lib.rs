@@ -426,7 +426,7 @@ fn set_host_enabled(host_id: String, enabled: bool) -> Result<hosts::HostView, S
 }
 
 #[tauri::command]
-fn get_hook_command() -> String {
+fn get_hook_command() -> Result<String, String> {
     hosts::shim_command()
 }
 
