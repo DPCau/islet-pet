@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, onSettings } from "./api";
-import type { Settings } from "./types";
+import { createSettingsUpdates } from "./settingsUpdates";
+import type { Settings, SettingsPatch } from "./types";
 
 const DEFAULT: Settings = {
   islandEnabled: true,
@@ -18,47 +19,44 @@ const DEFAULT: Settings = {
 export function useSettings() {
   const [settings, setSettings] = useState<Settings>(DEFAULT);
   const [ready, setReady] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const updates = useRef<ReturnType<typeof createSettingsUpdates> | null>(null);
 
   useEffect(() => {
     let unlisten: (() => void) | undefined;
     let disposed = false;
-    api
-      .settings()
-      .then((next) => {
-        if (!disposed) setSettings(next);
-      })
-      .catch((e) => setError(String(e)))
-      .finally(() => {
-        if (!disposed) setReady(true);
-      });
-    onSettings((next) => {
+    const current = createSettingsUpdates(DEFAULT, api.saveSettings, (next) => {
       if (!disposed) setSettings(next);
-    })
-      .then((fn) => {
-        if (disposed) fn();
-        else unlisten = fn;
-      })
-      .catch(() => undefined);
+    });
+    updates.current = current;
+    void (async () => {
+      try {
+        unlisten = await onSettings(current.receive);
+      } catch {
+        // The initial read still works without live updates.
+      }
+      if (disposed) {
+        unlisten?.();
+        return;
+      }
+      try {
+        current.receive(await api.settings());
+      } catch {
+        // Leave defaults available if the read fails.
+      } finally {
+        if (!disposed) setReady(true);
+      }
+    })();
     return () => {
       disposed = true;
+      updates.current = null;
       unlisten?.();
     };
   }, []);
 
-  const save = useCallback(async (patch: Partial<Settings>) => {
-    const next = { ...settings, ...patch };
-    setSettings(next);
-    try {
-      const saved = await api.saveSettings(next);
-      setSettings(saved);
-      setError(null);
-      return saved;
-    } catch (e) {
-      setError(String(e));
-      throw e;
-    }
-  }, [settings]);
+  const save = useCallback(async (patch: SettingsPatch) => {
+    if (!updates.current) throw new Error("设置尚未就绪");
+    await updates.current.save(patch);
+  }, []);
 
-  return { settings, ready, error, save, setSettings };
+  return { settings, ready, save };
 }

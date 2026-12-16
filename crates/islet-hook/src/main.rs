@@ -1,13 +1,13 @@
-//! Hook shim invoked by host tools. It must never block or break the host:
-//! every failure is logged and exits with status 0.
+//! Observe-only hook shim. It never waits for a user decision or reports
+//! a forwarding failure to the host; failures are logged locally when possible.
 
 use islet_core::{EventKind, HostId, NormalizedEvent, Surface, PROTOCOL_VERSION};
 use serde_json::{json, Map, Value};
 use std::fs::OpenOptions;
-use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpStream};
+use std::io::{self, Read, Write};
+use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -342,23 +342,20 @@ fn send(event: &NormalizedEvent) -> Result<(), String> {
     let port = runtime
         .get("port")
         .and_then(Value::as_u64)
-        .ok_or_else(|| "runtime file has no port".to_string())? as u16;
+        .and_then(|value| u16::try_from(value).ok())
+        .filter(|port| *port != 0)
+        .ok_or_else(|| "runtime file has an invalid port".to_string())?;
     let token = runtime
         .get("token")
         .and_then(Value::as_str)
         .ok_or_else(|| "runtime file has no token".to_string())?;
     let body = serde_json::to_vec(event).map_err(|error| error.to_string())?;
-    let address: SocketAddr = format!("127.0.0.1:{port}")
-        .parse()
-        .map_err(|error| format!("bad address: {error}"))?;
+    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     let mut stream = TcpStream::connect_timeout(&address, Duration::from_millis(800))
         .map_err(|error| error.to_string())?;
     stream
-        .set_read_timeout(Some(Duration::from_millis(1500)))
-        .ok();
-    stream
         .set_write_timeout(Some(Duration::from_millis(1500)))
-        .ok();
+        .map_err(|error| format!("configure write timeout: {error}"))?;
     let request = format!(
         "POST /v1/events HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         body.len()
@@ -367,9 +364,57 @@ fn send(event: &NormalizedEvent) -> Result<(), String> {
         .write_all(request.as_bytes())
         .and_then(|_| stream.write_all(&body))
         .map_err(|error| error.to_string())?;
-    let mut response = Vec::new();
-    let _ = stream.read_to_end(&mut response);
+    let status = read_status(&mut stream)?;
+    if !(200..300).contains(&status) {
+        return Err(format!("local ingress returned HTTP {status}"));
+    }
     Ok(())
+}
+
+/// The shim only needs the status code, not headers, the body, or connection EOF.
+fn read_status(stream: &mut TcpStream) -> Result<u16, String> {
+    let deadline = Instant::now() + Duration::from_millis(1500);
+    let mut buf = [0; 512];
+    let mut used = 0;
+    while used < buf.len() {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err("local ingress response timed out".to_string());
+        }
+        stream
+            .set_read_timeout(Some(remaining))
+            .map_err(|error| format!("configure response timeout: {error}"))?;
+        match stream.read(&mut buf[used..]) {
+            Ok(0) => return Err("incomplete HTTP status line".to_string()),
+            Ok(count) => used += count,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+                ) =>
+            {
+                return Err("local ingress response timed out".to_string());
+            }
+            Err(error) => return Err(format!("read local ingress status: {error}")),
+        }
+        if let Some(end) = buf[..used].windows(2).position(|bytes| bytes == b"\r\n") {
+            return parse_status(&buf[..end]).ok_or_else(|| "invalid HTTP status line".to_string());
+        }
+    }
+    Err("HTTP status line exceeds 512 bytes".to_string())
+}
+
+fn parse_status(line: &[u8]) -> Option<u16> {
+    let code = line
+        .strip_prefix(b"HTTP/1.1 ")
+        .or_else(|| line.strip_prefix(b"HTTP/1.0 "))?;
+    let digits = code.get(..3)?;
+    if !digits.iter().all(u8::is_ascii_digit) || code.get(3).is_some_and(|b| *b != b' ') {
+        return None;
+    }
+    let status = digits.iter().fold(0, |n, b| n * 10 + u16::from(b - b'0'));
+    (100..600).contains(&status).then_some(status)
 }
 
 fn log_error(message: &str) {
@@ -383,5 +428,69 @@ fn log_error(message: &str) {
         .open(dir.join("hook.log"))
     {
         let _ = writeln!(file, "[{}] {message}", now_ms());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_status, read_status};
+    use std::io::Write;
+    use std::net::{TcpListener, TcpStream};
+
+    fn response_socket() -> (TcpStream, TcpStream) {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        (client, server)
+    }
+
+    #[test]
+    fn accepts_only_a_three_digit_http_status() {
+        assert_eq!(parse_status(b"HTTP/1.1 202 Accepted"), Some(202));
+        assert_eq!(parse_status(b"HTTP/1.0 401 Unauthorized"), Some(401));
+        for line in [
+            b"not HTTP".as_slice(),
+            b"HTTP/1.1 20",
+            b"HTTP/1.1 20X Invalid",
+            b"HTTP/1.1 2020 Invalid",
+            b"HTTP/1.1 600 Invalid",
+        ] {
+            assert_eq!(parse_status(line), None);
+        }
+    }
+
+    #[test]
+    fn returns_on_status_line_even_if_connection_stays_open() {
+        let (mut client, mut server) = response_socket();
+        server.write_all(b"HTTP/1.1 202 Accepted\r\n").unwrap();
+        assert_eq!(read_status(&mut client).unwrap(), 202);
+    }
+
+    #[test]
+    fn rejects_unterminated_and_oversized_status_lines() {
+        let (mut client, mut server) = response_socket();
+        server.write_all(b"HTTP/1.1 202 Accepted\r").unwrap();
+        server.shutdown(std::net::Shutdown::Write).unwrap();
+        assert_eq!(
+            read_status(&mut client).unwrap_err(),
+            "incomplete HTTP status line"
+        );
+
+        let (mut client, mut server) = response_socket();
+        server.write_all(b"HTTP/1.1 202 ").unwrap();
+        server.write_all(&[b'x'; 512]).unwrap();
+        assert_eq!(
+            read_status(&mut client).unwrap_err(),
+            "HTTP status line exceeds 512 bytes"
+        );
+    }
+
+    #[test]
+    fn a_silent_listener_does_not_block_the_shim_indefinitely() {
+        let (mut client, _server) = response_socket();
+        assert_eq!(
+            read_status(&mut client).unwrap_err(),
+            "local ingress response timed out"
+        );
     }
 }

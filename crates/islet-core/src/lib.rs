@@ -171,6 +171,14 @@ fn default_host() -> HostId {
 }
 
 impl NormalizedEvent {
+    /// Use the same timeout for the visible prompt and an optional HTTP waiter.
+    pub fn reply_timeout_ms(&self) -> u64 {
+        self.reply
+            .as_ref()
+            .map_or(DEFAULT_REPLY_TIMEOUT_MS, |reply| reply.timeout_ms)
+            .clamp(1_000, 600_000)
+    }
+
     /// Fill defaults and clamp untrusted input before it enters the state machine.
     pub fn sanitized(mut self, now_ms: i64, fallback_id: impl FnOnce() -> String) -> Self {
         if self.v == 0 {
@@ -265,6 +273,12 @@ pub struct PendingPrompt {
     pub session_id: String,
 }
 
+impl PendingPrompt {
+    fn is_due(&self, now_ms: i64) -> bool {
+        now_ms.saturating_sub(self.created_at) >= self.timeout_ms as i64
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Session {
@@ -288,6 +302,15 @@ pub struct Session {
     pub last_event_at: i64,
     #[serde(default)]
     pub ended: bool,
+}
+
+impl Session {
+    fn expire_prompt(&mut self) {
+        self.pending = None;
+        self.status = SessionStatus::Working;
+        self.activity = Some("请求已超时".to_string());
+        self.message = Some("等待超时".to_string());
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -355,13 +378,27 @@ pub enum ApplyOutcome {
 }
 
 #[derive(Debug, Clone)]
+struct Celebration {
+    host: HostId,
+    session_id: String,
+    until: i64,
+    message: Option<String>,
+}
+
+impl Celebration {
+    fn belongs_to(&self, session: &Session) -> bool {
+        self.host == session.host && self.session_id == session.id
+    }
+}
+
+#[derive(Debug, Clone)]
 pub struct CoreState {
     sessions: HashMap<String, Session>,
     recent: VecDeque<ActivityItem>,
     seen: HashSet<String>,
     seen_order: VecDeque<String>,
     revision: u64,
-    celebration_until: i64,
+    celebration: Option<Celebration>,
     unread: u32,
 }
 
@@ -379,7 +416,7 @@ impl CoreState {
             seen: HashSet::new(),
             seen_order: VecDeque::new(),
             revision: 0,
-            celebration_until: 0,
+            celebration: None,
             unread: 0,
         }
     }
@@ -394,8 +431,17 @@ impl CoreState {
 
     /// Apply one event. Returns `Duplicate` when the id was already seen.
     pub fn apply(&mut self, event: NormalizedEvent, now_ms: i64) -> ApplyOutcome {
+        self.apply_tracking_prompt(event, now_ms).0
+    }
+
+    /// Apply one event and return the id of any prompt it replaces or clears.
+    pub fn apply_tracking_prompt(
+        &mut self,
+        event: NormalizedEvent,
+        now_ms: i64,
+    ) -> (ApplyOutcome, Option<String>) {
         if self.seen.contains(&event.id) {
-            return ApplyOutcome::Duplicate;
+            return (ApplyOutcome::Duplicate, None);
         }
         self.remember(&event.id);
 
@@ -430,6 +476,7 @@ impl CoreState {
         let summary = self.summarize(&event);
         let pending = self.build_pending(&event, now_ms);
         let session = self.sessions.get_mut(&key).expect("session inserted above");
+        let previous_prompt = session.pending.as_ref().map(|p| p.event_id.clone());
 
         if let Some(title) = event.title.clone() {
             session.title = Some(title);
@@ -514,7 +561,14 @@ impl CoreState {
                 session.progress = Some(1.0);
                 session.status = SessionStatus::Idle;
                 session.message = summary.clone();
-                self.celebration_until = now_ms + CELEBRATION_MS;
+                if !session.ended {
+                    self.celebration = Some(Celebration {
+                        host: session.host,
+                        session_id: session.id.clone(),
+                        until: now_ms.saturating_add(CELEBRATION_MS),
+                        message: summary.clone(),
+                    });
+                }
                 if previous_status != Some(SessionStatus::Idle) {
                     self.unread = self.unread.saturating_add(1);
                 }
@@ -532,6 +586,19 @@ impl CoreState {
             EventKind::Heartbeat => {}
         }
 
+        if (session.ended
+            || session.status != SessionStatus::Idle
+            || event.kind == EventKind::SessionStarted)
+            && self
+                .celebration
+                .as_ref()
+                .is_some_and(|celebration| celebration.belongs_to(session))
+        {
+            self.celebration = None;
+        }
+
+        let current_prompt = session.pending.as_ref().map(|p| p.event_id.as_str());
+        let removed_prompt = previous_prompt.filter(|id| Some(id.as_str()) != current_prompt);
         if event.kind != EventKind::Heartbeat {
             let text = summary
                 .clone()
@@ -551,24 +618,26 @@ impl CoreState {
         }
 
         self.revision += 1;
-        ApplyOutcome::Applied
+        (ApplyOutcome::Applied, removed_prompt)
     }
 
     /// Resolve a pending prompt. Returns true when something was answered.
     pub fn answer(&mut self, event_id: &str, answer: Value, now_ms: i64) -> bool {
         let mut answered = false;
+        let mut expired = false;
         for session in self.sessions.values_mut() {
-            let matches = session
-                .pending
-                .as_ref()
-                .is_some_and(|p| p.event_id == event_id);
-            if !matches {
+            let Some(prompt) = session.pending.as_ref().filter(|p| p.event_id == event_id) else {
+                continue;
+            };
+            if prompt.is_due(now_ms) {
+                session.expire_prompt();
+                expired = true;
                 continue;
             }
-            let kind = session.pending.as_ref().map(|p| p.kind);
+            let kind = prompt.kind;
             session.pending = None;
             session.status = SessionStatus::Working;
-            session.activity = Some(if kind == Some(EventKind::PermissionRequested) {
+            session.activity = Some(if kind == EventKind::PermissionRequested {
                 "已授权，继续执行".to_string()
             } else {
                 "已回答，继续执行".to_string()
@@ -577,25 +646,38 @@ impl CoreState {
             session.last_event_at = now_ms;
             answered = true;
         }
-        if answered {
+        if answered || expired {
             self.revision += 1;
         }
         answered
+    }
+
+    /// The HTTP waiter's monotonic deadline elapsed; clear only its own prompt.
+    pub fn expire_prompt(&mut self, event_id: &str) -> bool {
+        let mut changed = false;
+        for session in self.sessions.values_mut() {
+            if session
+                .pending
+                .as_ref()
+                .is_some_and(|p| p.event_id == event_id)
+            {
+                session.expire_prompt();
+                changed = true;
+            }
+        }
+        if changed {
+            self.revision += 1;
+        }
+        changed
     }
 
     /// Expire timed-out prompts and drop stale ended sessions.
     pub fn prune(&mut self, now_ms: i64) -> bool {
         let mut changed = false;
         for session in self.sessions.values_mut() {
-            let expired = session
-                .pending
-                .as_ref()
-                .is_some_and(|p| now_ms.saturating_sub(p.created_at) > p.timeout_ms as i64);
+            let expired = session.pending.as_ref().is_some_and(|p| p.is_due(now_ms));
             if expired {
-                session.pending = None;
-                session.status = SessionStatus::Working;
-                session.activity = Some("请求已超时，继续执行".to_string());
-                session.message = Some("等待超时".to_string());
+                session.expire_prompt();
                 changed = true;
             }
         }
@@ -612,24 +694,16 @@ impl CoreState {
     }
 
     pub fn active_session(&self) -> Option<&Session> {
-        self.sessions.values().min_by(|a, b| {
-            active_rank(b)
-                .cmp(&active_rank(a))
-                .then_with(|| b.last_event_at.cmp(&a.last_event_at))
-        })
+        self.sessions.values().min_by(|a, b| compare_sessions(a, b))
     }
 
     pub fn snapshot(&self, now_ms: i64) -> AppSnapshot {
         let mut sessions: Vec<Session> = self.sessions.values().cloned().collect();
-        sessions.sort_by(|a, b| {
-            active_rank(b)
-                .cmp(&active_rank(a))
-                .then_with(|| b.last_event_at.cmp(&a.last_event_at))
-        });
-        let active = sessions.first().cloned();
-        let active_session_id = active.as_ref().map(|s| s.id.clone());
+        sessions.sort_by(compare_sessions);
+        let active = sessions.first();
+        let active_session_id = active.map(|s| s.id.clone());
 
-        let pet = self.pet_view(now_ms);
+        let pet = self.pet_view(active, now_ms);
         AppSnapshot {
             revision: self.revision,
             sessions,
@@ -648,8 +722,7 @@ impl CoreState {
         }
     }
 
-    fn pet_view(&self, now_ms: i64) -> PetView {
-        let active = self.active_session();
+    fn pet_view(&self, active: Option<&Session>, now_ms: i64) -> PetView {
         if let Some(session) = active {
             if let Some(pending) = &session.pending {
                 return PetView {
@@ -667,24 +740,25 @@ impl CoreState {
                     host: Some(session.host),
                 };
             }
-        }
-        if self.celebration_until > now_ms {
-            return PetView {
-                mood: PetMood::Celebrating,
-                animation: PetMood::Celebrating.animation().to_string(),
-                bubble: active
-                    .and_then(|s| s.message.clone())
-                    .or(Some("完成啦！".to_string())),
-                host: active.map(|s| s.host),
-            };
-        }
-        if let Some(session) = active {
             if session.status == SessionStatus::Working {
                 return PetView {
                     mood: PetMood::Working,
                     animation: PetMood::Working.animation().to_string(),
                     bubble: session.activity.clone().or_else(|| session.message.clone()),
                     host: Some(session.host),
+                };
+            }
+            if let Some(celebration) = self.celebration.as_ref().filter(|celebration| {
+                !session.ended
+                    && session.status == SessionStatus::Idle
+                    && celebration.until > now_ms
+                    && celebration.belongs_to(session)
+            }) {
+                return PetView {
+                    mood: PetMood::Celebrating,
+                    animation: PetMood::Celebrating.animation().to_string(),
+                    bubble: celebration.message.clone().or(Some("完成啦！".to_string())),
+                    host: Some(celebration.host),
                 };
             }
             return PetView {
@@ -803,11 +877,7 @@ impl CoreState {
                 .and_then(Value::as_bool)
                 .unwrap_or(is_question),
             created_at: now_ms,
-            timeout_ms: event
-                .reply
-                .as_ref()
-                .map(|r| r.timeout_ms)
-                .unwrap_or(DEFAULT_REPLY_TIMEOUT_MS),
+            timeout_ms: event.reply_timeout_ms(),
             host: event.host,
             session_id: event.session_id.clone(),
         })
@@ -827,6 +897,14 @@ impl CoreState {
 
 fn session_key(event: &NormalizedEvent) -> String {
     format!("{}::{}", event.host.as_str(), event.session_id)
+}
+
+fn compare_sessions(a: &Session, b: &Session) -> std::cmp::Ordering {
+    active_rank(b)
+        .cmp(&active_rank(a))
+        .then_with(|| b.last_event_at.cmp(&a.last_event_at))
+        .then_with(|| a.host.as_str().cmp(b.host.as_str()))
+        .then_with(|| a.id.cmp(&b.id))
 }
 
 fn active_rank(session: &Session) -> u8 {
@@ -998,11 +1076,70 @@ mod tests {
             blocking: true,
         });
         core.apply(e, 1_000);
-        assert!(!core.prune(1_500));
-        assert!(core.prune(2_500));
-        let snap = core.snapshot(2_600);
+        assert!(!core.prune(1_999));
+        assert!(core.prune(2_000));
+        let snap = core.snapshot(2_000);
         assert_eq!(snap.sessions[0].status, SessionStatus::Working);
         assert!(snap.sessions[0].pending.is_none());
+    }
+
+    #[test]
+    fn effective_timeout_is_clamped_for_visible_prompts() {
+        let mut e = ev("clamped", EventKind::QuestionRequested, json!({}));
+        assert_eq!(e.reply_timeout_ms(), DEFAULT_REPLY_TIMEOUT_MS);
+        for (requested, expected) in [(0, 1_000), (50_000, 50_000), (u64::MAX, 600_000)] {
+            let mut core = CoreState::new();
+            e.reply = Some(ReplySpec {
+                timeout_ms: requested,
+                blocking: true,
+            });
+            assert_eq!(e.reply_timeout_ms(), expected);
+            core.apply(e.clone(), 1_000);
+            let snapshot = core.snapshot(1_000);
+            assert_eq!(
+                snapshot.sessions[0].pending.as_ref().unwrap().timeout_ms,
+                expected
+            );
+            let deadline = 1_000 + expected as i64;
+            assert!(!core.prune(deadline - 1));
+            assert!(core.prune(deadline));
+        }
+    }
+
+    #[test]
+    fn late_answer_is_rejected_without_waiting_for_prune() {
+        let mut core = CoreState::new();
+        let mut e = ev("expired", EventKind::PermissionRequested, json!({}));
+        e.reply = Some(ReplySpec {
+            timeout_ms: 1_000,
+            blocking: true,
+        });
+        core.apply(e, 4_000);
+        assert!(!core.answer("expired", json!({"value": "allow"}), 5_000));
+        let snapshot = core.snapshot(5_000);
+        assert_eq!(snapshot.revision, 2);
+        assert!(snapshot.sessions[0].pending.is_none());
+        assert_eq!(snapshot.sessions[0].message.as_deref(), Some("等待超时"));
+    }
+
+    #[test]
+    fn expiring_a_waiter_never_clears_its_replacement() {
+        let mut core = CoreState::new();
+        core.apply(ev("first", EventKind::QuestionRequested, json!({})), 1_000);
+        core.apply(ev("second", EventKind::QuestionRequested, json!({})), 1_100);
+        assert!(!core.expire_prompt("first"));
+        assert_eq!(core.revision(), 2);
+        assert_eq!(
+            core.snapshot(1_100).sessions[0]
+                .pending
+                .as_ref()
+                .unwrap()
+                .event_id,
+            "second"
+        );
+        assert!(core.expire_prompt("second"));
+        assert_eq!(core.revision(), 3);
+        assert!(!core.expire_prompt("second"));
     }
 
     #[test]
@@ -1036,6 +1173,77 @@ mod tests {
         let snap = core.snapshot(1_200);
         assert_eq!(snap.active_session_id.as_deref(), Some("s2"));
         assert_eq!(snap.sessions.len(), 2);
+    }
+
+    #[test]
+    fn completion_does_not_interrupt_another_hosts_work() {
+        let mut core = CoreState::new();
+        let mut working = ev("w1", EventKind::ActivityStarted, json!({"label": "索引中"}));
+        working.host = HostId::ClaudeCode;
+        core.apply(working, 1_000);
+        // Both hosts use "s1". An id match alone must not assign Codex's completion to Claude.
+        core.apply(
+            ev("w2", EventKind::TurnCompleted, json!({"message": "已完成"})),
+            1_100,
+        );
+        let snap = core.snapshot(1_100);
+        assert_eq!(snap.sessions[0].host, HostId::ClaudeCode);
+        assert_eq!(snap.pet.mood, PetMood::Working);
+        assert_eq!(snap.pet.host, Some(HostId::ClaudeCode));
+        assert_eq!(snap.pet.bubble.as_deref(), Some("索引中"));
+    }
+
+    #[test]
+    fn celebration_keeps_the_completion_text_and_stops_on_session_end() {
+        let mut core = CoreState::new();
+        core.apply(
+            ev(
+                "c1",
+                EventKind::TurnCompleted,
+                json!({"message": "测试通过"}),
+            ),
+            1_000,
+        );
+        core.apply(
+            ev("c2", EventKind::Notice, json!({"message": "非完成提示"})),
+            1_100,
+        );
+        let snap = core.snapshot(1_100);
+        assert_eq!(snap.pet.mood, PetMood::Celebrating);
+        assert_eq!(snap.pet.host, Some(HostId::Codex));
+        assert_eq!(snap.pet.bubble.as_deref(), Some("测试通过"));
+
+        core.apply(ev("c3", EventKind::SessionEnded, json!({})), 1_200);
+        assert_eq!(core.snapshot(1_200).pet.mood, PetMood::Idle);
+        // A quick restart with the same id must not replay the previous session's completion.
+        core.apply(ev("c4", EventKind::SessionStarted, json!({})), 1_300);
+        assert_eq!(core.snapshot(1_300).pet.mood, PetMood::Idle);
+    }
+
+    #[test]
+    fn same_millisecond_sessions_have_one_order_independent_of_arrival_order() {
+        for reverse in [false, true] {
+            let mut core = CoreState::new();
+            let codex = ev(
+                "t1",
+                EventKind::ActivityStarted,
+                json!({"label": "运行测试"}),
+            );
+            let mut claude = ev("t2", EventKind::ActivityStarted, json!({"label": "索引中"}));
+            claude.host = HostId::ClaudeCode;
+            let events = if reverse {
+                [claude, codex]
+            } else {
+                [codex, claude]
+            };
+            for event in events {
+                core.apply(event, 1_000);
+            }
+            let snap = core.snapshot(1_000);
+            assert_eq!(snap.sessions[0].host, HostId::ClaudeCode);
+            assert_eq!(core.active_session().unwrap().host, snap.sessions[0].host);
+            assert_eq!(snap.pet.host, Some(snap.sessions[0].host));
+        }
     }
 
     #[test]

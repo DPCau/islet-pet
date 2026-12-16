@@ -8,8 +8,8 @@ mod state;
 
 use islet_core::{CoreState, EventKind, HostId, NormalizedEvent, Surface};
 use serde_json::{json, Value};
-use settings::{RuntimeInfo, Settings, SettingsStore, APP_VERSION};
-use state::{now_ms, publish, resolve_pending, AppState};
+use settings::{RuntimeInfo, Settings, SettingsPatch, SettingsStore, SettingsView, APP_VERSION};
+use state::{now_ms, resolve_pending, AppState, WindowSnapshot};
 use std::fs;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -155,6 +155,7 @@ fn run_demo(state: &AppState, kind: &str) -> Result<(), String> {
     match kind {
         "reset" => {
             *core = CoreState::new();
+            state.pending_replies.lock().unwrap().clear();
         }
         "prompt" | "session" => {
             demo_ensure(&mut core, now, true);
@@ -232,7 +233,7 @@ fn run_demo(state: &AppState, kind: &str) -> Result<(), String> {
         other => return Err(format!("未知演示类型：{other}")),
     }
     drop(core);
-    publish(&state.app, &state.core);
+    state.publish();
     Ok(())
 }
 
@@ -246,14 +247,14 @@ fn get_runtime_info(state: State<'_, Arc<AppState>>) -> RuntimeInfo {
 }
 
 #[tauri::command]
-fn get_snapshot(state: State<'_, Arc<AppState>>) -> islet_core::AppSnapshot {
-    state.core.lock().unwrap().snapshot(now_ms())
+fn get_snapshot(state: State<'_, Arc<AppState>>) -> WindowSnapshot {
+    state.window_snapshots.capture(&state.core, false)
 }
 
 #[tauri::command]
 fn mark_read(state: State<'_, Arc<AppState>>) {
     state.core.lock().unwrap().mark_read();
-    publish(&state.app, &state.core);
+    state.publish();
 }
 
 #[tauri::command]
@@ -262,15 +263,11 @@ fn answer_prompt(
     event_id: String,
     answer: Value,
 ) -> Result<bool, String> {
-    let applied = resolve_pending(&state, &event_id, answer);
-    if applied {
-        publish(&state.app, &state.core);
-    }
-    Ok(applied)
+    Ok(resolve_pending(&state, &event_id, answer))
 }
 
 #[tauri::command]
-fn get_settings(state: State<'_, Arc<AppState>>) -> Settings {
+fn get_settings(state: State<'_, Arc<AppState>>) -> SettingsView {
     state.settings.get()
 }
 
@@ -278,20 +275,26 @@ fn get_settings(state: State<'_, Arc<AppState>>) -> Settings {
 fn save_settings(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
-    settings: Settings,
-) -> Result<Settings, String> {
+    patch: SettingsPatch,
+) -> Result<SettingsView, String> {
+    let changes_visibility = patch.island_enabled.is_some() || patch.pet_enabled.is_some();
+    let changes_offset = patch.island_top_offset.is_some();
     let saved = state
         .settings
-        .set(settings)
+        .patch(patch)
         .map_err(|error| error.to_string())?;
-    apply_visibility(&app, &saved);
-    if let Some(window) = app.get_webview_window("island") {
-        let _ = position_island(
-            &window,
-            ISLAND_COLLAPSED.0,
-            ISLAND_COLLAPSED.1,
-            saved.island_top_offset,
-        );
+    if changes_visibility {
+        apply_visibility(&app, &saved.settings);
+    }
+    if changes_offset {
+        if let Some(window) = app.get_webview_window("island") {
+            let _ = position_island(
+                &window,
+                ISLAND_COLLAPSED.0,
+                ISLAND_COLLAPSED.1,
+                saved.settings.island_top_offset,
+            );
+        }
     }
     let _ = app.emit("islet://settings", &saved);
     Ok(saved)
@@ -309,18 +312,24 @@ fn set_island_size(
     let window = app
         .get_webview_window("island")
         .ok_or_else(|| "island window is not available".to_string())?;
-    let offset = state.settings.get().island_top_offset;
+    let offset = state.settings.get().settings.island_top_offset;
     position_island(&window, width, height, offset).map_err(|error| error.to_string())
 }
 
 #[tauri::command]
 fn open_settings(app: AppHandle) -> Result<(), String> {
+    show_settings(&app)
+}
+
+fn show_settings(app: &AppHandle) -> Result<(), String> {
     let window = app
         .get_webview_window("settings")
         .ok_or_else(|| "settings window is not available".to_string())?;
     let _ = window.unminimize();
+    if !window.is_visible().unwrap_or(false) {
+        let _ = window.center();
+    }
     window.show().map_err(|error| error.to_string())?;
-    let _ = window.center();
     let _ = window.set_focus();
     Ok(())
 }
@@ -369,12 +378,9 @@ fn save_pet_position(
     x: f64,
     y: f64,
 ) -> Result<(), String> {
-    let mut settings = state.settings.get();
-    settings.pet_x = Some(x);
-    settings.pet_y = Some(y);
     let saved = state
         .settings
-        .set(settings)
+        .save_pet_position(x, y)
         .map_err(|error| error.to_string())?;
     let _ = app.emit("islet://settings", &saved);
     Ok(())
@@ -387,12 +393,10 @@ fn list_pets(state: State<'_, Arc<AppState>>) -> Vec<pets::PetPack> {
 }
 
 #[tauri::command]
-fn get_pet_image(
-    state: State<'_, Arc<AppState>>,
-    pet_id: String,
-) -> Result<pets::PetImage, String> {
-    let _ = &state;
-    pets::image_for(&settings::host_home(), &pet_id)
+async fn get_pet_image(pet_id: String) -> Result<pets::PetImage, String> {
+    tauri::async_runtime::spawn_blocking(move || pets::image_for(&settings::host_home(), &pet_id))
+        .await
+        .map_err(|_| "读取宠物图集失败".to_string())?
         .ok_or_else(|| "找不到这个宠物包，或贴图无法读取".to_string())
 }
 
@@ -440,11 +444,8 @@ fn spawn_ticker(app: AppHandle, state: Arc<AppState>) {
         let mut last_signature = (0u64, String::new(), Option::<String>::None);
         loop {
             tokio::time::sleep(Duration::from_millis(600)).await;
-            let snapshot = {
-                let mut core = state.core.lock().unwrap();
-                core.prune(now_ms());
-                core.snapshot(now_ms())
-            };
+            let capture = state.window_snapshots.capture(&state.core, true);
+            let snapshot = &capture.snapshot;
             let signature = (
                 snapshot.revision,
                 format!("{:?}", snapshot.pet.mood),
@@ -452,7 +453,7 @@ fn spawn_ticker(app: AppHandle, state: Arc<AppState>) {
             );
             if signature != last_signature {
                 last_signature = signature;
-                let _ = app.emit("islet://snapshot", snapshot);
+                let _ = app.emit("islet://snapshot", capture);
             }
         }
     });
@@ -461,11 +462,20 @@ fn spawn_ticker(app: AppHandle, state: Arc<AppState>) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .on_window_event(|window, event| {
+            if window.label() == "settings" {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    if window.hide().is_ok() {
+                        api.prevent_close();
+                    }
+                }
+            }
+        })
         .setup(|app| {
             let data_dir = settings::data_dir();
             fs::create_dir_all(&data_dir)?;
             let store = SettingsStore::load(&data_dir);
-            let initial_settings = store.get();
+            let initial_settings = store.get().settings;
             let (listener, port) = ingress::bind(initial_settings.ingress_port)?;
             let token = ingress::new_token();
             let runtime = RuntimeInfo {
@@ -481,6 +491,7 @@ pub fn run() {
 
             let state = Arc::new(AppState {
                 core: Mutex::new(CoreState::new()),
+                window_snapshots: state::WindowSnapshots::default(),
                 settings: store,
                 runtime,
                 app: app.handle().clone(),
@@ -538,6 +549,16 @@ pub fn run() {
             get_hook_command,
             emit_demo,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Islet Pet");
+        .build(tauri::generate_context!())
+        .expect("error while building Islet Pet")
+        .run(|_app, _event| {
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Reopen {
+                has_visible_windows: false,
+                ..
+            } = _event
+            {
+                let _ = show_settings(_app);
+            }
+        });
 }

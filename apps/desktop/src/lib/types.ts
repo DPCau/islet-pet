@@ -96,6 +96,11 @@ export interface AppSnapshot {
   generatedAt: number;
 }
 
+/** The desktop IPC routes share one capture order within the app process. */
+export interface WindowSnapshot extends AppSnapshot {
+  captureSequence: number;
+}
+
 export interface RuntimeInfo {
   port: number;
   token: string;
@@ -115,6 +120,12 @@ export interface Settings {
   petX: number | null;
   petY: number | null;
   ingressPort: number;
+}
+
+export type SettingsPatch = Partial<Omit<Settings, "petX" | "petY">>;
+
+export interface SettingsView extends Settings {
+  revision: number;
 }
 
 export interface HostCapabilities {
@@ -143,7 +154,7 @@ export interface PetSheet {
   rows: number;
   cellWidth: number;
   cellHeight: number;
-  frames: Record<string, number>;
+  animations: Record<string, { row: number; frames: number }>;
 }
 
 export interface PetPack {

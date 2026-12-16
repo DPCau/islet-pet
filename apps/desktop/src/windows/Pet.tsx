@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { api, isTauri } from "../lib/api";
 import { drawNori } from "../lib/nori";
+import { spriteCell } from "../lib/petSprites";
 import { useSettings } from "../lib/useSettings";
 import { useSnapshot } from "../lib/useSnapshot";
 import type { PetImage, PetMood, PetPack } from "../lib/types";
@@ -14,18 +15,6 @@ const MOOD_LABEL: Record<PetMood, string> = {
   celebrating: "开心",
   failed: "沮丧",
 };
-
-const SPRITE_ROWS: Array<{ mood: PetMood; row: string }> = [
-  { mood: "idle", row: "idle" },
-  { mood: "working", row: "running" },
-  { mood: "waiting", row: "waiting" },
-  { mood: "celebrating", row: "jumping" },
-  { mood: "failed", row: "failed" },
-];
-
-function rowFor(mood: PetMood): string {
-  return SPRITE_ROWS.find((entry) => entry.mood === mood)?.row ?? "idle";
-}
 
 function NoriCanvas({ mood, reducedMotion }: { mood: PetMood; reducedMotion: boolean }) {
   const ref = useRef<HTMLCanvasElement>(null);
@@ -53,7 +42,12 @@ function NoriCanvas({ mood, reducedMotion }: { mood: PetMood; reducedMotion: boo
   return <canvas ref={ref} className="pet-canvas" />;
 }
 
-function SpriteCanvas({ image, mood, reducedMotion }: { image: PetImage; mood: PetMood; reducedMotion: boolean }) {
+function SpriteCanvas({ image, mood, reducedMotion, onError }: {
+  image: PetImage;
+  mood: PetMood;
+  reducedMotion: boolean;
+  onError: () => void;
+}) {
   const ref = useRef<HTMLCanvasElement>(null);
   const moodRef = useRef(mood);
   moodRef.current = mood;
@@ -72,45 +66,52 @@ function SpriteCanvas({ image, mood, reducedMotion }: { image: PetImage; mood: P
     const img = new Image();
     let raf = 0;
     let start = 0;
+    let lastMood: PetMood | undefined;
+    let lastRow = -1;
+    let lastColumn = -1;
     let disposed = false;
+    const scale = Math.min(220 / sheet.cellWidth, 238 / sheet.cellHeight);
+    const dw = sheet.cellWidth * scale;
+    const dh = sheet.cellHeight * scale;
 
     const draw = (now: number) => {
       if (disposed) return;
-      if (!start) start = now;
-      const rowName = rowFor(moodRef.current);
-      const row = Object.keys(sheet.frames).indexOf(rowName);
-      const frames = sheet.frames[rowName] ?? 6;
-      const fps = reducedMotion ? 1 : moodRef.current === "working" ? 11 : 8;
-      const frame = Math.floor(((now - start) / 1000) * fps) % Math.max(1, frames);
-      const sx = frame * sheet.cellWidth;
-      const sy = Math.max(0, row) * sheet.cellHeight;
-      const scale = Math.min(220 / sheet.cellWidth, 238 / sheet.cellHeight);
-      const dw = sheet.cellWidth * scale;
-      const dh = sheet.cellHeight * scale;
-      ctx.clearRect(0, 0, 240, 260);
-      ctx.drawImage(
-        img,
-        sx,
-        sy,
-        sheet.cellWidth,
-        sheet.cellHeight,
-        (240 - dw) / 2,
-        252 - dh,
-        dw,
-        dh,
-      );
+      if (lastMood !== moodRef.current) {
+        start = now;
+        lastMood = moodRef.current;
+      }
+      const { row, column } = spriteCell(sheet, lastMood, now - start, reducedMotion);
+      if (lastRow !== row || lastColumn !== column) {
+        ctx.clearRect(0, 0, 240, 260);
+        ctx.drawImage(
+          img,
+          column * sheet.cellWidth,
+          row * sheet.cellHeight,
+          sheet.cellWidth,
+          sheet.cellHeight,
+          (240 - dw) / 2,
+          252 - dh,
+          dw,
+          dh,
+        );
+        lastRow = row;
+        lastColumn = column;
+      }
       raf = requestAnimationFrame(draw);
     };
 
     img.onload = () => {
       if (!disposed) raf = requestAnimationFrame(draw);
     };
+    img.onerror = () => {
+      if (!disposed) onError();
+    };
     img.src = image.dataUrl;
     return () => {
       disposed = true;
       cancelAnimationFrame(raf);
     };
-  }, [image, reducedMotion]);
+  }, [image, reducedMotion, onError]);
 
   return <canvas ref={ref} className="pet-canvas" />;
 }
@@ -121,6 +122,7 @@ export function Pet() {
   const [packs, setPacks] = useState<PetPack[]>([]);
   const [image, setImage] = useState<PetImage | null>(null);
   const [imageError, setImageError] = useState(false);
+  const handleImageError = useCallback(() => setImageError(true), []);
 
   useEffect(() => {
     api.pets().then(setPacks).catch(() => undefined);
@@ -200,7 +202,7 @@ export function Pet() {
       >
         <div onPointerDown={drag} onDoubleClick={() => void api.openSettings()}>
           {pack?.source === "codex" && image && !imageError ? (
-            <SpriteCanvas image={image} mood={mood} reducedMotion={reduced} />
+            <SpriteCanvas image={image} mood={mood} reducedMotion={reduced} onError={handleImageError} />
           ) : (
             <NoriCanvas mood={mood} reducedMotion={reduced} />
           )}

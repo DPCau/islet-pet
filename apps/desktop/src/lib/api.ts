@@ -1,13 +1,14 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
-  AppSnapshot,
   HostDescriptor,
   HostId,
   PetImage,
   PetPack,
   RuntimeInfo,
-  Settings,
+  SettingsPatch,
+  SettingsView,
+  WindowSnapshot,
 } from "./types";
 
 export function isTauri(): boolean {
@@ -16,14 +17,14 @@ export function isTauri(): boolean {
 
 export const api = {
   runtime: () => invoke<RuntimeInfo>("get_runtime_info"),
-  snapshot: () => invoke<AppSnapshot>("get_snapshot"),
+  snapshot: () => invoke<WindowSnapshot>("get_snapshot"),
   markRead: () => invoke<void>("mark_read"),
   answer: (eventId: string, answer: unknown) =>
     invoke<boolean>("answer_prompt", { eventId, answer }),
 
-  settings: () => invoke<Settings>("get_settings"),
-  saveSettings: (settings: Settings) =>
-    invoke<Settings>("save_settings", { settings }),
+  settings: () => invoke<SettingsView>("get_settings"),
+  saveSettings: (patch: SettingsPatch) =>
+    invoke<SettingsView>("save_settings", { patch }),
 
   islandSize: (width: number, height: number) =>
     invoke<void>("set_island_size", { width, height }),
@@ -49,13 +50,13 @@ export const api = {
 };
 
 export function onSnapshot(
-  handler: (snapshot: AppSnapshot) => void,
+  handler: (snapshot: WindowSnapshot) => void,
 ): Promise<UnlistenFn> {
-  return listen<AppSnapshot>("islet://snapshot", (event) => handler(event.payload));
+  return listen<WindowSnapshot>("islet://snapshot", (event) => handler(event.payload));
 }
 
 export function onSettings(
-  handler: (settings: Settings) => void,
+  handler: (settings: SettingsView) => void,
 ): Promise<UnlistenFn> {
-  return listen<Settings>("islet://settings", (event) => handler(event.payload));
+  return listen<SettingsView>("islet://settings", (event) => handler(event.payload));
 }

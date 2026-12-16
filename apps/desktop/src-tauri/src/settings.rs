@@ -75,9 +75,52 @@ impl Settings {
     }
 }
 
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SettingsPatch {
+    pub island_enabled: Option<bool>,
+    pub pet_enabled: Option<bool>,
+    pub pet_id: Option<String>,
+    pub pet_scale: Option<f64>,
+    pub reduced_motion: Option<bool>,
+    pub sound_enabled: Option<bool>,
+    pub island_top_offset: Option<f64>,
+    pub ingress_port: Option<u16>,
+}
+
+impl SettingsPatch {
+    fn apply(self, current: &mut Settings) {
+        macro_rules! update_fields {
+            ($($field:ident),* $(,)?) => { $(
+                if let Some(value) = self.$field {
+                    current.$field = value;
+                }
+            )* };
+        }
+        update_fields!(
+            island_enabled,
+            pet_enabled,
+            pet_id,
+            pet_scale,
+            reduced_motion,
+            sound_enabled,
+            island_top_offset,
+            ingress_port,
+        );
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsView {
+    pub revision: u64,
+    #[serde(flatten)]
+    pub settings: Settings,
+}
+
 pub struct SettingsStore {
     path: PathBuf,
-    inner: Mutex<Settings>,
+    inner: Mutex<SettingsView>,
 }
 
 impl SettingsStore {
@@ -90,20 +133,37 @@ impl SettingsStore {
             .sanitize();
         Self {
             path,
-            inner: Mutex::new(settings),
+            inner: Mutex::new(SettingsView {
+                revision: 1,
+                settings,
+            }),
         }
     }
 
-    pub fn get(&self) -> Settings {
+    pub fn get(&self) -> SettingsView {
         self.inner.lock().unwrap().clone()
     }
 
-    pub fn set(&self, settings: Settings) -> io::Result<Settings> {
-        let settings = settings.sanitize();
+    pub fn patch(&self, patch: SettingsPatch) -> io::Result<SettingsView> {
+        self.update(|current| patch.apply(current))
+    }
+
+    pub fn save_pet_position(&self, x: f64, y: f64) -> io::Result<SettingsView> {
+        self.update(|current| {
+            current.pet_x = Some(x);
+            current.pet_y = Some(y);
+        })
+    }
+
+    fn update(&self, edit: impl FnOnce(&mut Settings)) -> io::Result<SettingsView> {
         let mut current = self.inner.lock().unwrap();
+        let mut settings = current.settings.clone();
+        edit(&mut settings);
+        let settings = settings.sanitize();
         write_private_json(&self.path, &settings)?;
-        *current = settings.clone();
-        Ok(settings)
+        current.revision += 1;
+        current.settings = settings;
+        Ok(current.clone())
     }
 }
 
@@ -132,6 +192,48 @@ pub struct RuntimeInfo {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn partial_updates_keep_other_preferences_and_drag_coordinates() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SettingsStore::load(dir.path());
+        let dragged = store.save_pet_position(-140.0, 220.0).unwrap();
+        let scale = store
+            .patch(serde_json::from_value(json!({"petScale": 2.0})).unwrap())
+            .unwrap();
+        assert_eq!(scale.settings.pet_scale, 1.6);
+        assert_eq!(scale.settings.pet_x, Some(-140.0));
+        let hidden = store
+            .patch(serde_json::from_value(json!({"petEnabled": false})).unwrap())
+            .unwrap();
+        let moved = store.save_pet_position(90.0, 210.0).unwrap();
+        assert!(dragged.revision < scale.revision && scale.revision < hidden.revision);
+        assert!(moved.revision > hidden.revision);
+        assert!(serde_json::from_value::<SettingsPatch>(json!({"petX": 0})).is_err());
+
+        let reloaded = SettingsStore::load(dir.path()).get();
+        assert_eq!(reloaded.settings.pet_x, Some(90.0));
+        assert_eq!(reloaded.settings.pet_y, Some(210.0));
+        assert_eq!(reloaded.settings.pet_scale, 1.6);
+        assert!(!reloaded.settings.pet_enabled);
+        let disk: serde_json::Value =
+            serde_json::from_slice(&fs::read(&store.path).unwrap()).unwrap();
+        assert!(disk.get("revision").is_none());
+    }
+
+    #[test]
+    fn a_failed_write_leaves_the_previous_value_and_revision_intact() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SettingsStore::load(dir.path());
+        // Replacing a directory with a settings file must fail, even as root.
+        fs::create_dir(&store.path).unwrap();
+        let before = store.get();
+        assert!(store.save_pet_position(40.0, 60.0).is_err());
+        let after = store.get();
+        assert_eq!(after.revision, before.revision);
+        assert_eq!(after.settings.pet_x, None);
+        assert_eq!(after.settings.pet_y, None);
+    }
 
     #[test]
     fn private_json_replaces_existing_file() {

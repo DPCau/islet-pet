@@ -575,7 +575,9 @@ fn config_contains_our_hooks(kind: ConfigKind, document: &Value) -> Result<bool,
                 .ok_or_else(|| "hooks 必须是 JSON 对象".to_string())?;
             Ok(contains_marked_command(&Value::Object(hooks.clone())))
         }
-        ConfigKind::Antigravity => Ok(root.get(ISLET_MARKER).is_some_and(contains_marked_command)),
+        ConfigKind::Antigravity => Ok(root
+            .get(ISLET_MARKER)
+            .is_some_and(is_owned_antigravity_group)),
         ConfigKind::DshReadOnly => Ok(false),
     }
 }
@@ -596,11 +598,18 @@ fn contains_marked_command(value: &Value) -> bool {
 }
 
 fn command_is_marked(value: &Value) -> bool {
-    match value {
-        Value::String(command) => command.contains(ISLET_MARKER),
-        Value::Array(items) => items.iter().any(command_is_marked),
-        _ => false,
-    }
+    value.as_str().and_then(marked_host).is_some()
+}
+
+fn marked_host(command: &str) -> Option<&str> {
+    // Only match the arguments we append. Paths or comments can include the brand.
+    let (shim, host) = command
+        .trim_end()
+        .strip_suffix(ISLET_MARKER)?
+        .strip_suffix(" --")?
+        .rsplit_once(" --host ")?;
+    (!shim.trim().is_empty() && HOST_SPECS.iter().any(|spec| spec.id.as_str() == host))
+        .then_some(host)
 }
 
 fn is_marked_command_object(value: &Value) -> bool {
@@ -667,6 +676,15 @@ fn antigravity_document(command: &str) -> Value {
     );
     document.insert(EVENT_STOP.to_string(), Value::Array(vec![direct()]));
     Value::Object(document)
+}
+
+fn is_owned_antigravity_group(value: &Value) -> bool {
+    value[EVENT_SESSION_START][0]["command"]
+        .as_str()
+        .is_some_and(|command| {
+            marked_host(command) == Some(HostId::Antigravity.as_str())
+                && *value == antigravity_document(command)
+        })
 }
 
 fn merge_common_config(
@@ -738,6 +756,15 @@ fn merge_antigravity_config(
             message: "根节点必须是 JSON 对象".to_string(),
         })?;
 
+    if root
+        .get(ISLET_MARKER)
+        .is_some_and(|group| !is_owned_antigravity_group(group))
+    {
+        return Err(HostError::Unsupported {
+            host: HostId::Antigravity.as_str().to_string(),
+            message: "已有同名的 islet-pet hook 组，或该组已被手动修改；未改写配置。".to_string(),
+        });
+    }
     if enabled {
         root.insert(ISLET_MARKER.to_string(), antigravity_document(command));
     } else {
@@ -1199,6 +1226,36 @@ mod tests {
         let value = read_json(&config);
         assert!(value.get("islet-pet").is_none());
         assert!(value.get("my-hooks").is_some());
+    }
+
+    #[test]
+    fn antigravity_does_not_touch_existing_group_it_does_not_own() {
+        let temp = tempfile::tempdir().unwrap();
+        let config = temp.path().join(".gemini/config/hooks.json");
+        let backup_root = temp.path().join("backups");
+        let mut edited = antigravity_document("/opt/islet-hook --host antigravity --islet-pet");
+        edited["SessionStart"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "type": "command", "command": "/opt/another-hook"
+            }));
+        for group in [serde_json::json!({"SessionStart": []}), edited] {
+            write_json(&config, &serde_json::json!({"islet-pet": group}));
+            let original = fs::read(&config).unwrap();
+            for enabled in [true, false] {
+                let result = set_enabled(
+                    temp.path(),
+                    "antigravity",
+                    enabled,
+                    "/opt/islet-hook",
+                    &backup_root,
+                );
+                assert!(matches!(result, Err(HostError::Unsupported { .. })));
+                assert_eq!(fs::read(&config).unwrap(), original);
+                assert!(!backup_root.exists());
+            }
+        }
     }
 
     #[test]

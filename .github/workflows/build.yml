@@ -36,6 +36,9 @@ jobs:
       - name: 生成前端资源
         run: pnpm --filter @islet-pet/desktop build
 
+      - name: 验证前端动画和状态同步
+        run: pnpm --filter @islet-pet/desktop test
+
       - name: 验证 Rust 格式和工作区测试
         run: |
           cargo fmt --all -- --check

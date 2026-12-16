@@ -7,7 +7,7 @@ import type {
   PetImage,
   PetPack,
   RuntimeInfo,
-  Settings,
+  SettingsPatch,
 } from "../lib/types";
 import {
   AlertIcon,
@@ -186,7 +186,7 @@ export function Settings() {
       .catch(() => undefined);
   }, [refreshHosts]);
 
-  const update = async (patch: Partial<Settings>, okText?: string) => {
+  const update = async (patch: SettingsPatch, okText?: string) => {
     try {
       await save(patch);
       if (okText) showToast("ok", okText);

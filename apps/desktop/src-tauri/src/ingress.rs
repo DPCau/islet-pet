@@ -1,6 +1,8 @@
 //! Loopback-only HTTP ingress for generic hosts and hook shims.
 
-use crate::state::{apply_ingress_event, now_ms, publish, resolve_pending, AppState};
+use crate::state::{
+    apply_ingress_event, finish_timed_out_waiter, now_ms, resolve_pending, AppState,
+};
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -13,6 +15,7 @@ use std::io;
 use std::net::TcpListener;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::oneshot::error::TryRecvError;
 
 type ApiError = (StatusCode, Json<Value>);
 
@@ -23,14 +26,19 @@ pub fn new_token() -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
 }
 
-/// Bind the configured port, trying a small range if it is already taken.
+/// Prefer the configured range; an occupied range must not prevent desktop startup.
 pub fn bind(preferred: u16) -> io::Result<(TcpListener, u16)> {
+    let end = preferred.saturating_add(19);
+    bind_first((preferred..=end).chain([0]))
+}
+
+fn bind_first(ports: impl IntoIterator<Item = u16>) -> io::Result<(TcpListener, u16)> {
     let mut last_error = None;
-    for offset in 0..20u16 {
-        let port = preferred.saturating_add(offset);
+    for port in ports {
         match TcpListener::bind(("127.0.0.1", port)) {
             Ok(listener) => {
                 listener.set_nonblocking(true)?;
+                let port = listener.local_addr()?.port();
                 return Ok((listener, port));
             }
             Err(error) => last_error = Some(error),
@@ -108,18 +116,9 @@ async fn get_snapshot(
     Ok(Json(serde_json::to_value(snapshot).unwrap_or(Value::Null)))
 }
 
-async fn post_events(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Result<(StatusCode, Json<Value>), ApiError> {
-    if !authorized(&headers, &state.runtime.token) {
-        return Err(api_error(
-            StatusCode::UNAUTHORIZED,
-            "missing or invalid token",
-        ));
-    }
-    let parsed: Value = serde_json::from_slice(&body)
+/// Validate the entire batch before applying an event or waiting for an answer.
+fn parse_events(body: &[u8]) -> Result<Vec<NormalizedEvent>, ApiError> {
+    let parsed: Value = serde_json::from_slice(body)
         .map_err(|error| api_error(StatusCode::BAD_REQUEST, format!("invalid JSON: {error}")))?;
     let items = match parsed {
         Value::Array(items) => items,
@@ -132,14 +131,43 @@ async fn post_events(
         ));
     }
 
-    let mut results = Vec::with_capacity(items.len());
-    for item in items {
+    let mut events = Vec::with_capacity(items.len());
+    for (index, item) in items.into_iter().enumerate() {
         let event: NormalizedEvent = serde_json::from_value(item).map_err(|error| {
             api_error(
                 StatusCode::UNPROCESSABLE_ENTITY,
-                format!("invalid normalized event: {error}"),
+                format!("invalid normalized event at index {index}: {error}"),
             )
         })?;
+        // Version 0 is the legacy alias for the default in `sanitized`.
+        if event.v != 0 && event.v != PROTOCOL_VERSION {
+            return Err(api_error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                format!(
+                    "unsupported protocol version {} at index {index}; expected {PROTOCOL_VERSION}",
+                    event.v
+                ),
+            ));
+        }
+        events.push(event);
+    }
+    Ok(events)
+}
+
+async fn post_events(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    if !authorized(&headers, &state.runtime.token) {
+        return Err(api_error(
+            StatusCode::UNAUTHORIZED,
+            "missing or invalid token",
+        ));
+    }
+    let events = parse_events(&body)?;
+    let mut results = Vec::with_capacity(events.len());
+    for event in events {
         let event = event.sanitized(now_ms(), || format!("http-{}", uuid::Uuid::new_v4()));
         let event_id = event.id.clone();
         let wants_reply = event
@@ -152,7 +180,7 @@ async fn post_events(
                 EventKind::QuestionRequested | EventKind::PermissionRequested
             );
 
-        let timeout = event.reply.as_ref().map(|reply| reply.timeout_ms);
+        let timeout = Duration::from_millis(event.reply_timeout_ms());
         let (outcome, receiver) =
             apply_ingress_event(&state.core, &state.pending_replies, event, wants_reply);
 
@@ -160,23 +188,26 @@ async fn post_events(
             results.push(json!({"eventId": event_id, "status": "duplicate"}));
             continue;
         }
-        publish(&state.app, &state.core);
+        state.publish();
 
-        if let Some(receiver) = receiver {
-            let timeout = timeout
-                .unwrap_or(islet_core::DEFAULT_REPLY_TIMEOUT_MS)
-                .clamp(1_000, 600_000);
-            let answer = tokio::time::timeout(Duration::from_millis(timeout), receiver).await;
+        if let Some(mut receiver) = receiver {
+            let answer = match tokio::time::timeout(timeout, &mut receiver).await {
+                Ok(Ok(answer)) => Ok(answer),
+                Ok(Err(_)) => Err(TryRecvError::Closed),
+                Err(_) => finish_timed_out_waiter(&state, &event_id, &mut receiver),
+            };
             match answer {
-                Ok(Ok(answer)) => {
+                Ok(answer) => {
                     results.push(json!({
                         "eventId": event_id,
                         "status": "answered",
                         "answer": answer,
                     }));
                 }
-                _ => {
-                    state.pending_replies.lock().unwrap().remove(&event_id);
+                Err(TryRecvError::Closed) => {
+                    results.push(json!({"eventId": event_id, "status": "cancelled"}));
+                }
+                Err(TryRecvError::Empty) => {
                     results.push(json!({"eventId": event_id, "status": "timeout"}));
                 }
             }
@@ -214,9 +245,66 @@ async fn post_reply(
             "no pending prompt with this event id",
         ));
     }
-    publish(&state.app, &state.core);
     Ok((
         StatusCode::OK,
         Json(json!({"ok": true, "eventId": event_id, "status": "answered"})),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_single_and_batched_events_without_changing_order() {
+        let body =
+            br#"[{"kind":"session.started","id":"a"},{"v":0,"kind":"session.ended","id":"b"}]"#;
+        let events = parse_events(body).unwrap();
+        assert_eq!(
+            events
+                .iter()
+                .map(|event| event.id.as_str())
+                .collect::<Vec<_>>(),
+            ["a", "b"]
+        );
+        assert_eq!(events[0].v, PROTOCOL_VERSION);
+        assert_eq!(
+            events[1].clone().sanitized(1, String::new).v,
+            PROTOCOL_VERSION
+        );
+        assert_eq!(parse_events(br#"{"kind":"notice"}"#).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn rejects_bad_json_unsupported_versions_and_oversized_batches() {
+        assert_eq!(parse_events(b"[").unwrap_err().0, StatusCode::BAD_REQUEST);
+        let (status, Json(body)) =
+            parse_events(br#"[{"kind":"notice"},{"v":255,"kind":"notice"}]"#).unwrap_err();
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(body["error"].as_str().unwrap().contains("index 1"));
+        let entries = vec![json!({"kind": "notice"}); 65];
+        let limit = serde_json::to_vec(&entries[..64]).unwrap();
+        assert_eq!(parse_events(&limit).unwrap().len(), 64);
+        let too_many = serde_json::to_vec(&entries).unwrap();
+        assert_eq!(
+            parse_events(&too_many).unwrap_err().0,
+            StatusCode::PAYLOAD_TOO_LARGE
+        );
+    }
+
+    #[test]
+    fn busy_preferred_ports_fall_back_to_a_reported_loopback_port() {
+        let first = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let second = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let first_port = first.local_addr().unwrap().port();
+        let second_port = second.local_addr().unwrap().port();
+        let (listener, port) = bind_first([first_port, second_port, 0]).unwrap();
+        assert_ne!(port, 0);
+        assert_ne!(port, first_port);
+        assert_ne!(port, second_port);
+        assert_eq!(
+            listener.local_addr().unwrap(),
+            ([127, 0, 0, 1], port).into()
+        );
+    }
 }
