@@ -19,6 +19,7 @@ export type EventKind =
   | "question.requested"
   | "progress.updated"
   | "turn.completed"
+  | "turn.cancelled"
   | "turn.failed"
   | "notice"
   | "heartbeat";
@@ -50,6 +51,59 @@ export interface PendingPrompt {
   host: HostId;
   sessionId: string;
 }
+
+export type InteractionKind = "question" | "permission";
+
+export type InteractionState =
+  | "pending"
+  | "answered"
+  | "confirmed"
+  | "cancelled"
+  | "expired"
+  | "failed";
+
+export interface InteractionOption {
+  label: string;
+  description?: string;
+}
+
+export interface InteractionQuestion {
+  id: string;
+  header?: string;
+  question: string;
+  detail?: string;
+  options: InteractionOption[];
+  multiSelect: boolean;
+  allowOther: boolean;
+}
+
+export interface InteractionPermission {
+  toolName: string;
+  reason?: string;
+}
+
+export interface Interaction {
+  id: string;
+  host: HostId;
+  sessionId: string;
+  title?: string;
+  kind: InteractionKind;
+  questions: InteractionQuestion[];
+  permission?: InteractionPermission;
+  state: InteractionState;
+  createdAt: number;
+  expiresAt: number;
+}
+
+export interface InteractionAnswerItem {
+  id: string;
+  selected: string[];
+  custom?: string;
+}
+
+export type InteractionAnswer =
+  | { answers: InteractionAnswerItem[] }
+  | { decision: "allow-once" | "reject" };
 
 export interface Session {
   id: string;
@@ -89,6 +143,7 @@ export interface ActivityItem {
 export interface AppSnapshot {
   revision: number;
   sessions: Session[];
+  interactions: Interaction[];
   activeSessionId?: string;
   recent: ActivityItem[];
   pet: PetView;

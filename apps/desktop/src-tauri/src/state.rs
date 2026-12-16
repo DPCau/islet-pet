@@ -16,7 +16,7 @@ pub struct AppState {
     pub window_snapshots: WindowSnapshots,
     pub settings: SettingsStore,
     pub runtime: RuntimeInfo,
-    pub app: tauri::AppHandle,
+    pub app: Option<tauri::AppHandle>,
     /// Blocking HTTP hook requests waiting for a UI answer, keyed by event id.
     pub pending_replies: PendingReplies,
 }
@@ -58,7 +58,9 @@ impl WindowSnapshots {
 impl AppState {
     pub fn publish(&self) {
         let snapshot = self.window_snapshots.capture(&self.core, false);
-        let _ = tauri::Emitter::emit(&self.app, "islet://snapshot", snapshot);
+        if let Some(app) = &self.app {
+            let _ = tauri::Emitter::emit(app, "islet://snapshot", snapshot);
+        }
     }
 }
 

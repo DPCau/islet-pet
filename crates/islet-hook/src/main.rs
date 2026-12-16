@@ -228,6 +228,13 @@ fn payload_for(kind: EventKind, payload: &Value) -> Value {
                 .unwrap_or("任务失败");
             json!({ "message": truncate(message, 280) })
         }
+        EventKind::TurnCancelled => {
+            let message = payload
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("任务已中止");
+            json!({ "message": truncate(message, 280) })
+        }
         EventKind::Notice => {
             let message = payload
                 .get("message")

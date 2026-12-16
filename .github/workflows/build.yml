@@ -39,6 +39,9 @@ jobs:
       - name: 验证前端动画和状态同步
         run: pnpm --filter @islet-pet/desktop test
 
+      - name: 验证 DeepSeek Harness 桥接插件
+        run: node --test integrations/deepseek-harness/tests/*.test.mjs
+
       - name: 验证 Rust 格式和工作区测试
         run: |
           cargo fmt --all -- --check

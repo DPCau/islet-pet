@@ -4,17 +4,21 @@ use crate::state::{
     apply_ingress_event, finish_timed_out_waiter, now_ms, resolve_pending, AppState,
 };
 use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use base64::Engine;
-use islet_core::{ApplyOutcome, EventKind, NormalizedEvent, PROTOCOL_VERSION};
+use islet_core::{
+    ApplyOutcome, EventKind, Interaction, InteractionAck, InteractionAnswer, InteractionCreate,
+    InteractionRequest, InteractionState, InteractionUpdate, NormalizedEvent, PROTOCOL_VERSION,
+};
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::io;
 use std::net::TcpListener;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::oneshot::error::TryRecvError;
 
 type ApiError = (StatusCode, Json<Value>);
@@ -81,7 +85,13 @@ fn router(state: Arc<AppState>) -> Router {
         .route("/v1/reply", post(post_reply))
         .route("/v1/replies", post(post_reply))
         .route("/v1/snapshot", get(get_snapshot))
-        .layer(DefaultBodyLimit::max(512 * 1024))
+        .route("/v1/interactions", post(post_interaction))
+        .route("/v1/interactions/{id}", get(get_interaction))
+        .route("/v1/interactions/{id}/wait", get(wait_interaction))
+        .route("/v1/interactions/{id}/answer", post(answer_interaction))
+        .route("/v1/interactions/{id}/cancel", post(cancel_interaction))
+        .route("/v1/interactions/{id}/ack", post(ack_interaction))
+        .layer(DefaultBodyLimit::max(2 * 1024 * 1024))
         .with_state(state)
 }
 
@@ -251,9 +261,523 @@ async fn post_reply(
     ))
 }
 
+fn interaction_state_error(state: InteractionState, message: impl Into<String>) -> ApiError {
+    let status = match state {
+        InteractionState::Cancelled | InteractionState::Expired => StatusCode::GONE,
+        _ => StatusCode::CONFLICT,
+    };
+    (
+        status,
+        Json(json!({
+            "ok": false,
+            "error": message.into(),
+            "status": state,
+        })),
+    )
+}
+
+fn interaction_value(interaction: &Interaction) -> Value {
+    serde_json::to_value(interaction).unwrap_or(Value::Null)
+}
+
+fn wait_value(interaction: &Interaction) -> Value {
+    let mut body = json!({
+        "ok": true,
+        "id": interaction.id,
+        "status": interaction.state,
+    });
+    if interaction.state == InteractionState::Answered {
+        if let Some(answer) = &interaction.answer {
+            body["answer"] = serde_json::to_value(answer).unwrap_or(Value::Null);
+        }
+    }
+    body
+}
+
+fn parse_interaction_body<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, ApiError> {
+    serde_json::from_slice(body).map_err(|error| {
+        api_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!("invalid body: {error}"),
+        )
+    })
+}
+
+/// A host adapter submits a fully structured request. The app confirms receipt
+/// here; only after a successful response may the adapter own the answer.
+async fn post_interaction(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    if !authorized(&headers, &state.runtime.token) {
+        return Err(api_error(
+            StatusCode::UNAUTHORIZED,
+            "missing or invalid token",
+        ));
+    }
+    let parsed: InteractionRequest = parse_interaction_body(&body)?;
+    let request = parsed
+        .normalized(|| format!("islet-{}", uuid::Uuid::new_v4()))
+        .map_err(|error| api_error(StatusCode::UNPROCESSABLE_ENTITY, error))?;
+    let (outcome, interaction, changed) = {
+        let mut core = state.core.lock().unwrap();
+        let before = core.revision();
+        let (outcome, interaction) = core.create_interaction(request, now_ms());
+        (outcome, interaction, core.revision() != before)
+    };
+    if changed {
+        state.publish();
+    }
+    match outcome {
+        InteractionCreate::Conflict => Err(api_error(
+            StatusCode::CONFLICT,
+            "interaction id already exists with different content",
+        )),
+        InteractionCreate::Created | InteractionCreate::Existing => {
+            let Some(interaction) = interaction else {
+                return Err(api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "interaction was not stored",
+                ));
+            };
+            let status = if outcome == InteractionCreate::Created {
+                StatusCode::ACCEPTED
+            } else {
+                StatusCode::OK
+            };
+            Ok((
+                status,
+                Json(json!({"ok": true, "interaction": interaction_value(&interaction)})),
+            ))
+        }
+    }
+}
+
+async fn get_interaction(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    if !authorized(&headers, &state.runtime.token) {
+        return Err(api_error(
+            StatusCode::UNAUTHORIZED,
+            "missing or invalid token",
+        ));
+    }
+    let (changed, interaction) = {
+        let mut core = state.core.lock().unwrap();
+        let before = core.revision();
+        core.prune(now_ms());
+        (core.revision() != before, core.interaction(&id).cloned())
+    };
+    if changed {
+        state.publish();
+    }
+    let Some(interaction) = interaction else {
+        return Err(api_error(StatusCode::NOT_FOUND, "unknown interaction id"));
+    };
+    Ok(Json(
+        json!({"ok": true, "interaction": interaction_value(&interaction)}),
+    ))
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WaitQuery {
+    #[serde(default)]
+    wait_ms: Option<u64>,
+}
+
+/// Long poll until the request leaves `pending`, the bounded wait elapses, or
+/// the caller disconnects. A timeout is not an answer: it returns `pending`.
+async fn wait_interaction(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Query(query): Query<WaitQuery>,
+) -> Result<Json<Value>, ApiError> {
+    if !authorized(&headers, &state.runtime.token) {
+        return Err(api_error(
+            StatusCode::UNAUTHORIZED,
+            "missing or invalid token",
+        ));
+    }
+    let wait_ms = query.wait_ms.unwrap_or(0).min(25_000);
+    let deadline = Instant::now() + Duration::from_millis(wait_ms);
+    loop {
+        let (changed, interaction) = {
+            let mut core = state.core.lock().unwrap();
+            let before = core.revision();
+            core.prune(now_ms());
+            (core.revision() != before, core.interaction(&id).cloned())
+        };
+        if changed {
+            state.publish();
+        }
+        let Some(interaction) = interaction else {
+            return Err(api_error(StatusCode::NOT_FOUND, "unknown interaction id"));
+        };
+        if interaction.state != InteractionState::Pending {
+            return Ok(Json(wait_value(&interaction)));
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return Ok(Json(wait_value(&interaction)));
+        }
+        let remaining = deadline
+            .saturating_duration_since(now)
+            .min(Duration::from_millis(25));
+        tokio::time::sleep(remaining).await;
+    }
+}
+
+fn mutation_response(
+    update: InteractionUpdate,
+    interaction: Option<Interaction>,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    match update {
+        InteractionUpdate::Updated | InteractionUpdate::Unchanged => {
+            let Some(interaction) = interaction else {
+                return Err(api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "interaction was not stored",
+                ));
+            };
+            Ok((
+                StatusCode::OK,
+                Json(json!({"ok": true, "status": interaction.state})),
+            ))
+        }
+        InteractionUpdate::NotFound => {
+            Err(api_error(StatusCode::NOT_FOUND, "unknown interaction id"))
+        }
+        InteractionUpdate::Invalid(error) => {
+            Err(api_error(StatusCode::UNPROCESSABLE_ENTITY, error))
+        }
+        InteractionUpdate::Conflict(state) => Err(interaction_state_error(
+            state,
+            "interaction is not in a state that allows this operation",
+        )),
+    }
+}
+
+async fn answer_interaction(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    if !authorized(&headers, &state.runtime.token) {
+        return Err(api_error(
+            StatusCode::UNAUTHORIZED,
+            "missing or invalid token",
+        ));
+    }
+    let answer: InteractionAnswer = parse_interaction_body(&body)?;
+    let (update, interaction, changed) = {
+        let mut core = state.core.lock().unwrap();
+        let before = core.revision();
+        let update = core.answer_interaction(&id, answer, now_ms());
+        (
+            update,
+            core.interaction(&id).cloned(),
+            core.revision() != before,
+        )
+    };
+    if changed {
+        state.publish();
+    }
+    mutation_response(update, interaction)
+}
+
+async fn cancel_interaction(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    if !authorized(&headers, &state.runtime.token) {
+        return Err(api_error(
+            StatusCode::UNAUTHORIZED,
+            "missing or invalid token",
+        ));
+    }
+    let (update, interaction, changed) = {
+        let mut core = state.core.lock().unwrap();
+        let before = core.revision();
+        let update = core.cancel_interaction(&id, now_ms());
+        (
+            update,
+            core.interaction(&id).cloned(),
+            core.revision() != before,
+        )
+    };
+    if changed {
+        state.publish();
+    }
+    mutation_response(update, interaction)
+}
+
+async fn ack_interaction(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    if !authorized(&headers, &state.runtime.token) {
+        return Err(api_error(
+            StatusCode::UNAUTHORIZED,
+            "missing or invalid token",
+        ));
+    }
+    let ack: InteractionAck = parse_interaction_body(&body)?;
+    let (update, interaction, changed) = {
+        let mut core = state.core.lock().unwrap();
+        let before = core.revision();
+        let update = core.acknowledge_interaction(&id, ack, now_ms());
+        (
+            update,
+            core.interaction(&id).cloned(),
+            core.revision() != before,
+        )
+    };
+    if changed {
+        state.publish();
+    }
+    mutation_response(update, interaction)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::{RuntimeInfo, SettingsStore};
+    use crate::state::{PendingReplies, WindowSnapshots};
+    use islet_core::{CoreState, InteractionAnswerItem};
+    use std::sync::Mutex;
+
+    const TEST_TOKEN: &str = "test-token";
+
+    fn test_state() -> Arc<AppState> {
+        let dir = tempfile::tempdir().unwrap();
+        Arc::new(AppState {
+            core: Mutex::new(CoreState::new()),
+            window_snapshots: WindowSnapshots::default(),
+            settings: SettingsStore::load(dir.path()),
+            runtime: RuntimeInfo {
+                port: 0,
+                token: TEST_TOKEN.to_string(),
+                data_dir: dir.path().to_string_lossy().into_owned(),
+                version: "test".to_string(),
+                ingress_url: "http://127.0.0.1:0".to_string(),
+            },
+            app: None,
+            pending_replies: PendingReplies::default(),
+        })
+    }
+
+    fn auth() -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "authorization",
+            format!("Bearer {TEST_TOKEN}").parse().unwrap(),
+        );
+        headers
+    }
+
+    fn question_body(id: &str) -> Value {
+        json!({
+            "id": id,
+            "host": "dsh",
+            "sessionId": "s1",
+            "kind": "question",
+            "questions": [{
+                "id": "q1",
+                "question": "继续吗？",
+                "options": [{"label": "继续"}, {"label": "停止"}],
+                "allowOther": true
+            }]
+        })
+    }
+
+    async fn create(state: &Arc<AppState>, id: &str) -> (StatusCode, Value) {
+        let (status, Json(body)) = post_interaction(
+            State(state.clone()),
+            auth(),
+            Bytes::from(serde_json::to_vec(&question_body(id)).unwrap()),
+        )
+        .await
+        .unwrap();
+        (status, body)
+    }
+
+    #[tokio::test]
+    async fn interaction_http_lifecycle_is_authenticated_and_exact() {
+        let state = test_state();
+        let unauthorized = post_interaction(
+            State(state.clone()),
+            HeaderMap::new(),
+            Bytes::from(serde_json::to_vec(&question_body("no-auth")).unwrap()),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(unauthorized.0, StatusCode::UNAUTHORIZED);
+
+        let (status, created) = create(&state, "one").await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+        assert_eq!(created["interaction"]["state"], "pending");
+        // Retrying the same request is idempotent, even with a later timestamp.
+        let (status, duplicate) = create(&state, "one").await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(duplicate["interaction"]["state"], "pending");
+        let mut changed = question_body("one");
+        changed["questions"][0]["question"] = json!("另一个问题？");
+        let conflict = post_interaction(
+            State(state.clone()),
+            auth(),
+            Bytes::from(serde_json::to_vec(&changed).unwrap()),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(conflict.0, StatusCode::CONFLICT);
+
+        let bad_answer = InteractionAnswer {
+            answers: vec![InteractionAnswerItem {
+                id: "q1".to_string(),
+                selected: vec!["不存在的选项".to_string()],
+                custom: None,
+            }],
+            decision: None,
+        };
+        let bad = answer_interaction(
+            State(state.clone()),
+            auth(),
+            Path("one".to_string()),
+            Bytes::from(serde_json::to_vec(&bad_answer).unwrap()),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(bad.0, StatusCode::UNPROCESSABLE_ENTITY);
+
+        let answer = InteractionAnswer {
+            answers: vec![InteractionAnswerItem {
+                id: "q1".to_string(),
+                selected: Vec::new(),
+                custom: Some("自定义内容XYZ".to_string()),
+            }],
+            decision: None,
+        };
+        let (status, Json(body)) = answer_interaction(
+            State(state.clone()),
+            auth(),
+            Path("one".to_string()),
+            Bytes::from(serde_json::to_vec(&answer).unwrap()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["status"], "answered");
+        let Json(snapshot) = get_snapshot(State(state.clone()), auth()).await.unwrap();
+        assert!(snapshot["interactions"][0].get("answer").is_none());
+        assert!(!snapshot.to_string().contains("自定义内容XYZ"));
+
+        let (status, Json(body)) = ack_interaction(
+            State(state.clone()),
+            auth(),
+            Path("one".to_string()),
+            Bytes::from_static(br#"{"delivered":true}"#),
+        )
+        .await
+        .unwrap();
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body["status"], "confirmed");
+        let cancelled = cancel_interaction(State(state.clone()), auth(), Path("one".to_string()))
+            .await
+            .unwrap_err();
+        assert_eq!(cancelled.0, StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
+    async fn interaction_wait_wakes_on_an_answer_without_treating_timeout_as_skip() {
+        let state = test_state();
+        create(&state, "wait").await;
+        let Json(empty) = wait_interaction(
+            State(state.clone()),
+            auth(),
+            Path("wait".to_string()),
+            Query(WaitQuery { wait_ms: Some(0) }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(empty["status"], "pending");
+        assert!(empty.get("answer").is_none());
+
+        let answering_state = state.clone();
+        let answer_task = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            let answer = InteractionAnswer {
+                answers: vec![InteractionAnswerItem {
+                    id: "q1".to_string(),
+                    selected: vec!["停止".to_string()],
+                    custom: None,
+                }],
+                decision: None,
+            };
+            let _ = answer_interaction(
+                State(answering_state),
+                auth(),
+                Path("wait".to_string()),
+                Bytes::from(serde_json::to_vec(&answer).unwrap()),
+            )
+            .await
+            .unwrap();
+        });
+        let Json(answered) = wait_interaction(
+            State(state.clone()),
+            auth(),
+            Path("wait".to_string()),
+            Query(WaitQuery {
+                wait_ms: Some(1_000),
+            }),
+        )
+        .await
+        .unwrap();
+        answer_task.await.unwrap();
+        assert_eq!(answered["status"], "answered");
+        assert_eq!(
+            answered["answer"]["answers"][0]["selected"],
+            json!(["停止"])
+        );
+
+        create(&state, "cancel").await;
+        let (_, Json(body)) =
+            cancel_interaction(State(state.clone()), auth(), Path("cancel".to_string()))
+                .await
+                .unwrap();
+        assert_eq!(body["status"], "cancelled");
+        let late = answer_interaction(
+            State(state.clone()),
+            auth(),
+            Path("cancel".to_string()),
+            Bytes::from(
+                serde_json::to_vec(&InteractionAnswer {
+                    answers: vec![InteractionAnswerItem {
+                        id: "q1".to_string(),
+                        selected: vec!["继续".to_string()],
+                        custom: None,
+                    }],
+                    decision: None,
+                })
+                .unwrap(),
+            ),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(late.0, StatusCode::GONE);
+        let Json(found) = get_interaction(State(state.clone()), auth(), Path("wait".to_string()))
+            .await
+            .unwrap();
+        assert_eq!(found["interaction"]["state"], "answered");
+    }
 
     #[test]
     fn parses_single_and_batched_events_without_changing_order() {

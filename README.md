@@ -4,6 +4,8 @@
 
 **当前版本：v0.1.1 预览版 · macOS Apple 芯片（arm64）**
 
+> 说明：结构化提问/一次性授权接口和 DeepSeek Harness 桥接插件是本仓库当前源码的新增能力，尚未包含在现有 v0.1.1 安装包中；使用这些能力需要从源码构建。
+
 [GitHub Releases](https://github.com/DPCau/islet-pet/releases) · [安装说明](#安装-macos-预览版) · [从源码运行](#快速开始macos)
 
 ![展开的灵动岛](docs/assets/island-expanded.png)
@@ -11,11 +13,11 @@
 ## 现在能做什么
 
 - **灵动岛**：屏幕顶部居中的状态胶囊。收起时显示宿主、状态与进度；点击展开，展示任务标题、当前活动、进度、最近动态。收到提问或授权请求时自动展开。
-- **提问 / 授权卡**：可在岛上选项作答或输入文字。原生 hook 只做提醒，不会替宿主作答或授权；通用 HTTP 客户端可选择等待应用内的答复。
+- **提问 / 授权卡**：可在岛上选项作答或输入文字。原生 hook 只做提醒，不会替宿主作答或授权；通用 HTTP 客户端和显式安装的 DeepSeek Harness Host-only 插件可等待应用内的答复。
 - **桌宠**：内置原创宠物 **Nori**（Canvas 程序化绘制，支持发呆、忙碌、等你、开心、沮丧）；自动读取本机 Codex 宠物包（`~/.codex/pets/*/pet.json` + spritesheet），按状态播放 8 列 × 9/11 行动画。桌宠窗口透明、无边框、置顶，可拖拽并记住位置。
 - **设置窗口**：通用（岛/宠开关、减少动态、缩放、顶部偏移、本地入口地址与 token、演示事件）、接入（六类宿主检测 + 复选框）、桌宠图鉴、关于。
-- **宿主接入**：提供 Claude Code、Codex、WorkBuddy 桌面、WorkBuddy Code CLI / CodeBuddy、Antigravity 的原生 hook 配置适配器；只增删带 `islet-pet` 标记的条目，写前备份、原子写、保留他人条目与权限。适配器已在临时目录测试，尚未在真实宿主会话中验收。DSH 当前只检测。
-- **通用入口**：`POST http://127.0.0.1:47321/v1/events`（Bearer token），任何语言 / Agent 都能发送归一化事件；`islet-hook` 小二进制负责把宿主 hook 的 stdin JSON 转发到该入口，失败静默退出 0，不阻塞宿主。
+- **宿主接入**：提供 Claude Code、Codex、WorkBuddy 桌面、WorkBuddy Code CLI / CodeBuddy、Antigravity 的原生 hook 配置适配器；只增删带 `islet-pet` 标记的条目，写前备份、原子写、保留他人条目与权限。适配器已在临时目录测试，尚未在真实宿主会话中验收。DeepSeek Harness 通过单独安装的 Host-only 插件接入，应用只读检测、不改写其配置。
+- **通用入口**：`POST http://127.0.0.1:47321/v1/events`（Bearer token），任何语言 / Agent 都能发送归一化事件；`islet-hook` 小二进制负责把宿主 hook 的 stdin JSON 转发到该入口，失败静默退出 0，不阻塞宿主。需要等待回答或逐次授权的宿主还可使用结构化交互接口 `/v1/interactions`。
 
 | 收起 | 桌宠（内置 Nori） | 通用设置 |
 | --- | --- | --- |
@@ -101,10 +103,23 @@ node scripts/smoke-macos.mjs
 | WorkBuddy 桌面 | `~/.workbuddy/settings.json` | 写入后可能需要在 WorkBuddy hooks 面板确认 / 重载 |
 | WorkBuddy Code CLI / CodeBuddy | `~/.codebuddy/settings.json` | Beta，需宿主 v1.16+，外部修改可能需面板审核 |
 | Antigravity | `~/.gemini/config/hooks.json` | 使用独立配置格式 |
-| DSH（DeepSeek Harness） | 仅检测 `~/.dsh/profiles/*/package.json` | **当前只读检测**，复选框禁用；插件桥接未提供 |
+| DeepSeek Harness | 应用只读检测 `~/.dsh/profiles/*/package.json`；插件安装由 DeepSeek Harness 完成 | 可选的 **Host-only 桥接插件**位于 [`integrations/deepseek-harness`](integrations/deepseek-harness/README.md)，复选框禁用 |
 | 通用 HTTP / CLI | 无 | 始终可用 |
 
-**当前为观测 / 提醒模式**：hook 只把状态送进灵动岛，不等待用户作答，也不替宿主做权限决定。灵动岛上的提问 / 授权卡可以作答并更新本应用内的事件状态，但答案不会回传给宿主 CLI。通用 HTTP 客户端可显式设置 `reply.blocking=true` 来接收答案。
+**默认是观测 / 提醒模式**：原生 hook 只把状态送进灵动岛，不等待应用内作答，也不替宿主做授权决定。灵动岛上的提问 / 授权卡可以作答并更新本应用内的事件状态，但答案不会回传给这些原生 hook。通用 HTTP 客户端可显式设置 `reply.blocking=true` 来接收答案。
+
+DeepSeek Harness 的提问和逐次授权，只有在你另外安装并启用 Host-only 桥接插件后才会等待 Islet Pet：插件把请求显示在灵动岛，等你逐题填写或选择“允许一次 / 拒绝”后再回传给 DeepSeek Harness；不提供“始终允许”，也不回传其他宿主。请求被取消、插件卸载、应用未运行或回答校验失败时不会自动允许或编造答案，而是交回 DeepSeek Harness 自身处理或让对应工具调用失败。是否执行以 DeepSeek Harness 的后续记录为准。详见[桥接插件说明](integrations/deepseek-harness/README.md)。
+
+### 安装 DeepSeek Harness 桥接插件
+
+当前源码中的插件尚未包含在现有 v0.1.1 安装包里，需要从源码检出安装。Islet Pet 与 DeepSeek Harness 都要运行，且 Islet Pet 需支持 `/v1/interactions`：
+
+```bash
+# 在 Islet Pet 仓库根目录执行；把 <profile> 换成你实际使用的 DeepSeek Harness profile
+dsh plugin --profile <profile> add ./integrations/deepseek-harness
+```
+
+随后重载或重启 DeepSeek Harness，并在其插件页确认 **Islet Pet · DeepSeek Harness 桥接** 已启用。Islet Pet 只读检测插件清单并把状态标为“待宿主确认”，不会代为安装或写入 DeepSeek Harness 配置。卸载用同一 profile 的 `dsh plugin --profile <profile> remove dsh-islet-pet-bridge`。插件当前声明兼容 DeepSeek Harness `^0.3.0-rc.3`，升级后需重新验证。
 
 ### 验证 hook 转发（不改任何宿主配置）
 
@@ -136,6 +151,8 @@ crates/
   islet-core/           归一化事件、会话状态机、提问/授权超时（纯 Rust，单测）
   islet-hosts/          宿主检测与 hook 安装/卸载（标记、备份、原子写、幂等）
   islet-hook/           宿主 hook shim：stdin JSON → 本地 HTTP
+integrations/
+  deepseek-harness/     可选的 DeepSeek Harness Host-only 桥接插件（Node 22+）
 docs/                   架构与事件协议、宠物包格式、发布说明、截图
 ```
 
@@ -143,7 +160,7 @@ docs/                   架构与事件协议、宠物包格式、发布说明�
 
 - v0.1.1 预览版仅提供 Apple 芯片 Mac 安装包，未用 Developer ID 签名或公证；不提供 Intel Mac、Windows 或 Linux 安装包。
 - 宿主接入的测试使用隔离配置和模拟 hook 输入。不同宿主版本是否加载 hook、发送哪些事件，以实际行为为准。
-- DSH 仅检测安装状态，不自动采集会话事件。原生 hook 不回传应用内的答复。
+- DeepSeek Harness 需单独安装并启用 Host-only 桥接插件，应用只读检测、不代写其配置。插件安装命令与配置清单已在隔离的临时 DeepSeek Harness home 中验证；提问/授权与事件映射由 Node 测试和模拟本地入口验证，**尚未在运行中的真实 DeepSeek Harness 会话中完成插件启用、提问或授权回传的端到端验收**；升级宿主后需重新验证。原生 hook 不回传应用内的答复；插件只回传你逐次填写的回答与逐次授权决定。
 
 ## 文档
 

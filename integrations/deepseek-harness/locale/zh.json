@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Islet Pet · DeepSeek Harness 桥接",
+    "description": "在 Islet Pet 中查看 DeepSeek Harness 的提问，并回传你逐题填写的回答与逐次授权决定。需要 Islet Pet 正在运行。"
+  }
+}

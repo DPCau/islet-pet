@@ -1,0 +1,4 @@
+- insert:
+    - id: islet-pet-bridge
+      name: dsh-islet-pet-bridge
+      config: {}

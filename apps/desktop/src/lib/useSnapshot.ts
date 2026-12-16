@@ -6,6 +6,7 @@ import type { AppSnapshot } from "./types";
 const EMPTY: AppSnapshot = {
   revision: 0,
   sessions: [],
+  interactions: [],
   recent: [],
   pet: { mood: "idle", animation: "idle" },
   unread: 0,

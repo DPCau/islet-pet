@@ -6,7 +6,10 @@ mod pets;
 mod settings;
 mod state;
 
-use islet_core::{CoreState, EventKind, HostId, NormalizedEvent, Surface};
+use islet_core::{
+    CoreState, EventKind, HostId, InteractionAnswer, InteractionState, InteractionUpdate,
+    NormalizedEvent, Surface,
+};
 use serde_json::{json, Value};
 use settings::{RuntimeInfo, Settings, SettingsPatch, SettingsStore, SettingsView, APP_VERSION};
 use state::{now_ms, resolve_pending, AppState, WindowSnapshot};
@@ -267,6 +270,37 @@ fn answer_prompt(
 }
 
 #[tauri::command]
+fn answer_interaction(
+    state: State<'_, Arc<AppState>>,
+    interaction_id: String,
+    response: InteractionAnswer,
+) -> Result<(), String> {
+    let (update, changed) = {
+        let mut core = state.core.lock().unwrap();
+        let before = core.revision();
+        let update = core.answer_interaction(&interaction_id, response, now_ms());
+        (update, core.revision() != before)
+    };
+    if changed {
+        state.publish();
+    }
+    match update {
+        InteractionUpdate::Updated | InteractionUpdate::Unchanged => Ok(()),
+        InteractionUpdate::NotFound => Err("这个请求已不存在".to_string()),
+        InteractionUpdate::Invalid(_) => Err("回答格式无效，请检查后重试".to_string()),
+        InteractionUpdate::Conflict(state) => Err(match state {
+            InteractionState::Answered | InteractionState::Confirmed => {
+                "这个问题已经回答过了".to_string()
+            }
+            InteractionState::Cancelled => "DeepSeek Harness 已取消这个请求".to_string(),
+            InteractionState::Expired => "这个请求已超时".to_string(),
+            InteractionState::Failed => "DeepSeek Harness 未接收这个回答".to_string(),
+            InteractionState::Pending => "当前状态不能提交回答".to_string(),
+        }),
+    }
+}
+
+#[tauri::command]
 fn get_settings(state: State<'_, Arc<AppState>>) -> SettingsView {
     state.settings.get()
 }
@@ -494,7 +528,7 @@ pub fn run() {
                 window_snapshots: state::WindowSnapshots::default(),
                 settings: store,
                 runtime,
-                app: app.handle().clone(),
+                app: Some(app.handle().clone()),
                 pending_replies: state::PendingReplies::default(),
             });
             app.manage(state.clone());
@@ -531,6 +565,7 @@ pub fn run() {
             get_snapshot,
             mark_read,
             answer_prompt,
+            answer_interaction,
             get_settings,
             save_settings,
             set_island_size,

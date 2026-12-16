@@ -228,7 +228,7 @@ const HOST_SPECS: &[HostSpec] = &[
     },
     HostSpec {
         id: HostId::Dsh,
-        name: "DSH",
+        name: "DeepSeek Harness",
         surfaces: &["desktop"],
         config_relative: None,
         kind: ConfigKind::DshReadOnly,
@@ -250,7 +250,7 @@ pub fn detect_all(home: &Path, _shim_command: &str) -> Vec<HostDescriptor> {
 
 /// Enable or disable one host adapter.
 ///
-/// Enabling an undetected host is an error and creates no files. DSH is
+/// Enabling an undetected host is an error and creates no files. DeepSeek Harness is
 /// intentionally detection-only and rejects all writes. For JSON-backed hosts,
 /// only entries carrying [`ISLET_MARKER`] are added, replaced, or removed.
 pub fn set_enabled<H: HostKey>(
@@ -269,7 +269,7 @@ pub fn set_enabled<H: HostKey>(
     if spec.kind == ConfigKind::DshReadOnly {
         return Err(HostError::Unsupported {
             host: spec.id.as_str().to_string(),
-            message: "DSH is detection-only; no configuration was written".to_string(),
+            message: "DeepSeek Harness is detection-only; no configuration was written".to_string(),
         });
     }
 
@@ -393,9 +393,9 @@ fn descriptor_for(home: &Path, spec: &HostSpec) -> HostDescriptor {
                 }
                 .to_string(),
                 Some(if installed {
-                    "已检测到桥接插件；重启或重载 DSH 后生效".to_string()
+                    "已检测到桥接插件。请在 DeepSeek Harness 中确认插件已启用，并重载或重启；本应用不会写入其配置".to_string()
                 } else {
-                    "DSH 当前仅支持检测，不写入配置".to_string()
+                    "本应用只读检测，不写入配置。请通过 DeepSeek Harness 的插件管理或 dsh plugin 安装桥接插件".to_string()
                 }),
             )
         }

@@ -3,6 +3,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   HostDescriptor,
   HostId,
+  InteractionAnswer,
   PetImage,
   PetPack,
   RuntimeInfo,
@@ -21,6 +22,8 @@ export const api = {
   markRead: () => invoke<void>("mark_read"),
   answer: (eventId: string, answer: unknown) =>
     invoke<boolean>("answer_prompt", { eventId, answer }),
+  answerInteraction: (interactionId: string, response: InteractionAnswer) =>
+    invoke<void>("answer_interaction", { interactionId, response }),
 
   settings: () => invoke<SettingsView>("get_settings"),
   saveSettings: (patch: SettingsPatch) =>

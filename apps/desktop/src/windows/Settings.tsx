@@ -447,7 +447,9 @@ export function Settings() {
                 <div>
                   <strong>安全写入</strong>：备份保存在 {runtime?.dataDir ?? "~/.islet-pet"}
                   /backups/。宿主未安装时不会创建任何文件。写入只在你点击复选框时发生；当前处于{" "}
-                  <strong>观测 / 提醒模式</strong>，不会代替宿主做权限决定。
+                  <strong>观测 / 提醒模式</strong>，不会代替宿主作答或授权。安装并启用
+                  DeepSeek Harness 的 Host-only 桥接插件后，它会把提问与<strong>逐次</strong>
+                  权限请求显示在这里，由你逐次选择，不提供“始终允许”。
                 </div>
               </div>
             </div>
@@ -498,7 +500,7 @@ export function Settings() {
                             </div>
                           )}
                           <div className="cap-row">
-                            <span className="cap on">观测</span>
+                            <span className={`cap ${host.capabilities.observe ? "on" : ""}`}>观测</span>
                             <span className={`cap ${host.capabilities.notify ? "on" : ""}`}>提醒</span>
                             <span className={`cap ${host.capabilities.answer ? "on" : ""}`}>作答</span>
                             {host.events.slice(0, 4).map((event) => (
@@ -512,7 +514,10 @@ export function Settings() {
                           </div>
                           {host.id === "dsh" && (
                             <div className="host-note" style={{ color: "var(--violet)" }}>
-                              桥接插件尚未随本版本提供，因此 DSH 这一行暂时只能检测，复选框已禁用。
+                              DeepSeek Harness 通过单独的 Host-only 桥接插件接入。请在
+                              DeepSeek Harness 的插件管理中安装本仓库的
+                              integrations/deepseek-harness（或运行 dsh plugin），启用后重载或重启。
+                              本应用只检测插件是否存在，不代写其配置，因此复选框保持禁用。
                             </div>
                           )}
                         </div>
@@ -642,8 +647,8 @@ export function Settings() {
             <div className="about-hero">
               <div className="about-title">兼容，但不依赖。</div>
               <div className="about-sub">
-                Islet Pet 不要求你只用一个 AI 工具。Claude Code、Codex、WorkBuddy、Antigravity、DSH
-                都可以接入；一个都没装时，它仍然是一只安静的桌宠和一个好看的灵动岛。
+                Islet Pet 不要求你只用一个 AI 工具。Claude Code、Codex、WorkBuddy、Antigravity、
+                DeepSeek Harness 都可以接入；一个都没装时，它仍然是一只安静的桌宠和一个好看的灵动岛。
               </div>
               <ul className="principle-list">
                 <li>本地优先：事件、设置、宠物都留在这台电脑上，没有账号和遥测。</li>
@@ -690,7 +695,9 @@ export function Settings() {
               <div className="panel">
                 <div className="row">
                   <div className="row-desc" style={{ marginTop: 0 }}>
-                    宿主 hook 只转发状态，不会代替宿主作答或授权。DSH 仅检测安装状态，不自动采集会话事件。
+                    宿主 hook 只转发状态，不会代替宿主作答或授权。DeepSeek Harness 的提问与逐次授权仅在单独安装并启用
+                    Host-only 桥接插件后可用；插件会把每次请求显示在 Islet Pet 中，由你逐次选择，不提供“始终允许”。应用未运行或插件未启用时，请求由 DeepSeek Harness
+                    自身处理；等待超时、被取消或回答校验失败时，插件不会自动允许或编造答案，对应调用会失败或中止。是否执行以 DeepSeek Harness 后续记录为准。
                   </div>
                 </div>
               </div>

@@ -13,6 +13,10 @@ pub const CELEBRATION_MS: i64 = 2_600;
 pub const RECENT_LIMIT: usize = 40;
 pub const SEEN_LIMIT: usize = 512;
 pub const SESSION_STALE_MS: i64 = 6 * 60 * 60 * 1000;
+pub const DEFAULT_INTERACTION_TIMEOUT_MS: u64 = 30 * 60 * 1000;
+pub const INTERACTION_RETENTION_MS: i64 = 15_000;
+pub const MAX_INTERACTION_QUESTIONS: usize = 16;
+pub const MAX_INTERACTION_OPTIONS: usize = 16;
 
 fn default_v() -> u8 {
     PROTOCOL_VERSION
@@ -43,7 +47,7 @@ impl HostId {
             HostId::Workbuddy => "WorkBuddy",
             HostId::WorkbuddyCli => "WorkBuddy Code CLI",
             HostId::Antigravity => "Antigravity",
-            HostId::Dsh => "DSH",
+            HostId::Dsh => "DeepSeek Harness",
             HostId::Generic => "通用",
         }
     }
@@ -90,6 +94,8 @@ pub enum EventKind {
     ProgressUpdated,
     #[serde(rename = "turn.completed")]
     TurnCompleted,
+    #[serde(rename = "turn.cancelled")]
+    TurnCancelled,
     #[serde(rename = "turn.failed")]
     TurnFailed,
     #[serde(rename = "notice")]
@@ -110,6 +116,7 @@ impl EventKind {
             EventKind::QuestionRequested => "question.requested",
             EventKind::ProgressUpdated => "progress.updated",
             EventKind::TurnCompleted => "turn.completed",
+            EventKind::TurnCancelled => "turn.cancelled",
             EventKind::TurnFailed => "turn.failed",
             EventKind::Notice => "notice",
             EventKind::Heartbeat => "heartbeat",
@@ -279,6 +286,384 @@ impl PendingPrompt {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InteractionKind {
+    Question,
+    Permission,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InteractionState {
+    Pending,
+    Answered,
+    Confirmed,
+    Cancelled,
+    Expired,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InteractionOption {
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InteractionQuestion {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub header: Option<String>,
+    pub question: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(default)]
+    pub options: Vec<InteractionOption>,
+    #[serde(default)]
+    pub multi_select: bool,
+    #[serde(default)]
+    pub allow_other: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InteractionPermission {
+    pub tool_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// A host-created interactive request. Question requests carry original
+/// question and option labels; permission requests carry only display context.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InteractionRequest {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub host: HostId,
+    #[serde(default)]
+    pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    pub kind: InteractionKind,
+    #[serde(default)]
+    pub questions: Vec<InteractionQuestion>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission: Option<InteractionPermission>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_in_ms: Option<u64>,
+}
+
+impl InteractionRequest {
+    /// Reject lossy or ambiguous input. Labels are never trimmed or truncated:
+    /// the host adapter must receive back the exact labels it supplied.
+    pub fn normalized(mut self, fallback_id: impl FnOnce() -> String) -> Result<Self, String> {
+        if self.id.trim().is_empty() {
+            self.id = fallback_id();
+        }
+        if !valid_interaction_id(&self.id) {
+            return Err("invalid interaction id".to_string());
+        }
+        if self.session_id.trim().is_empty()
+            || self.session_id.chars().count() > 200
+            || self.session_id.chars().any(char::is_control)
+        {
+            return Err("invalid sessionId".to_string());
+        }
+        if let Some(title) = self.title.take() {
+            let title = title.trim();
+            if !title.is_empty() {
+                self.title = Some(truncate(title, 160));
+            }
+        }
+        self.expires_in_ms = Some(
+            self.expires_in_ms
+                .unwrap_or(DEFAULT_INTERACTION_TIMEOUT_MS)
+                .clamp(1_000, 60 * 60 * 1000),
+        );
+
+        match self.kind {
+            InteractionKind::Question => {
+                if self.permission.is_some() {
+                    return Err("question interaction cannot include permission".to_string());
+                }
+                if self.questions.is_empty() || self.questions.len() > MAX_INTERACTION_QUESTIONS {
+                    return Err(format!(
+                        "questions must contain 1 to {MAX_INTERACTION_QUESTIONS} items"
+                    ));
+                }
+                let mut ids = HashSet::new();
+                for question in &mut self.questions {
+                    if question.id.trim().is_empty()
+                        || question.id.chars().count() > 128
+                        || question.id.chars().any(char::is_control)
+                        || !ids.insert(question.id.clone())
+                    {
+                        return Err("question ids must be unique non-empty strings".to_string());
+                    }
+                    if question.question.trim().is_empty()
+                        || question.question.chars().count() > 2_000
+                    {
+                        return Err("question text is required and bounded".to_string());
+                    }
+                    if let Some(header) = question.header.take() {
+                        let header = header.trim();
+                        if !header.is_empty() {
+                            if header.chars().count() > 120 {
+                                return Err("question header is too long".to_string());
+                            }
+                            question.header = Some(header.to_string());
+                        }
+                    }
+                    if let Some(detail) = question.detail.take() {
+                        let detail = detail.trim();
+                        if !detail.is_empty() {
+                            if detail.chars().count() > 12_000 {
+                                return Err("question detail is too long".to_string());
+                            }
+                            question.detail = Some(detail.to_string());
+                        }
+                    }
+                    if question.options.len() > MAX_INTERACTION_OPTIONS {
+                        return Err(format!(
+                            "a question may contain at most {MAX_INTERACTION_OPTIONS} options"
+                        ));
+                    }
+                    let mut labels = HashSet::new();
+                    for option in &mut question.options {
+                        if option.label.trim().is_empty()
+                            || option.label.chars().count() > 160
+                            || !labels.insert(option.label.clone())
+                        {
+                            return Err("option labels must be unique and bounded".to_string());
+                        }
+                        if let Some(description) = option.description.take() {
+                            let description = description.trim();
+                            if !description.is_empty() {
+                                if description.chars().count() > 800 {
+                                    return Err("option description is too long".to_string());
+                                }
+                                option.description = Some(description.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+            InteractionKind::Permission => {
+                if !self.questions.is_empty() {
+                    return Err("permission interaction cannot include questions".to_string());
+                }
+                let Some(mut permission) = self.permission.take() else {
+                    return Err("permission details are required".to_string());
+                };
+                permission.tool_name = permission.tool_name.trim().to_string();
+                if permission.tool_name.is_empty()
+                    || permission.tool_name.chars().count() > 160
+                    || permission.tool_name.chars().any(char::is_control)
+                {
+                    return Err("toolName is required and bounded".to_string());
+                }
+                permission.reason = permission
+                    .reason
+                    .take()
+                    .map(|reason| truncate(reason.trim(), 1_000))
+                    .filter(|reason| !reason.is_empty());
+                self.permission = Some(permission);
+            }
+        }
+        Ok(self)
+    }
+}
+
+fn valid_interaction_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-_.:".contains(&byte))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InteractionAnswerItem {
+    pub id: String,
+    #[serde(default)]
+    pub selected: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum InteractionDecision {
+    AllowOnce,
+    Reject,
+}
+
+/// The single answer body for both interaction kinds. The kind selects which
+/// half is valid; a request never receives both.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InteractionAnswer {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub answers: Vec<InteractionAnswerItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<InteractionDecision>,
+}
+
+impl InteractionAnswer {
+    /// Validate against one request without changing labels or silently
+    /// inventing a skip. Empty selection is the host's explicit skip shape.
+    fn normalized_for(&self, interaction: &Interaction) -> Result<Self, String> {
+        match interaction.kind {
+            InteractionKind::Question => {
+                if self.decision.is_some() {
+                    return Err("question interaction expects answers, not a decision".to_string());
+                }
+                if self.answers.len() != interaction.questions.len() {
+                    return Err("each question must be answered exactly once".to_string());
+                }
+                let mut by_id: HashMap<&str, &InteractionAnswerItem> = HashMap::new();
+                for answer in &self.answers {
+                    if by_id.insert(answer.id.as_str(), answer).is_some() {
+                        return Err("each question must be answered exactly once".to_string());
+                    }
+                }
+                let mut normalized = Vec::with_capacity(interaction.questions.len());
+                for question in &interaction.questions {
+                    let Some(answer) = by_id.get(question.id.as_str()) else {
+                        return Err(
+                            "every answer must name one of the supplied questions".to_string()
+                        );
+                    };
+                    let mut selected = Vec::with_capacity(answer.selected.len());
+                    for label in &answer.selected {
+                        if !question.options.iter().any(|option| &option.label == label) {
+                            return Err(
+                                "selected labels must exactly match supplied options".to_string()
+                            );
+                        }
+                        if selected.contains(label) {
+                            return Err("selected labels must not repeat".to_string());
+                        }
+                        selected.push(label.clone());
+                    }
+                    if !question.multi_select && selected.len() > 1 {
+                        return Err("single-select question received multiple labels".to_string());
+                    }
+                    let custom = answer
+                        .custom
+                        .as_ref()
+                        .map(|custom| custom.trim().to_string())
+                        .filter(|custom| !custom.is_empty());
+                    if custom.is_some() && !question.allow_other {
+                        return Err("this question does not accept a custom answer".to_string());
+                    }
+                    if let Some(custom) = &custom {
+                        if custom.chars().count() > 4_000 {
+                            return Err("custom answer is too long".to_string());
+                        }
+                    }
+                    if !question.multi_select && custom.is_some() && !selected.is_empty() {
+                        return Err(
+                            "single-select custom answer cannot be combined with a label"
+                                .to_string(),
+                        );
+                    }
+                    normalized.push(InteractionAnswerItem {
+                        id: question.id.clone(),
+                        selected,
+                        custom,
+                    });
+                }
+                Ok(InteractionAnswer {
+                    answers: normalized,
+                    decision: None,
+                })
+            }
+            InteractionKind::Permission => {
+                if !self.answers.is_empty() || self.decision.is_none() {
+                    return Err(
+                        "permission interaction expects one allow-once or reject decision"
+                            .to_string(),
+                    );
+                }
+                Ok(self.clone())
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Interaction {
+    pub id: String,
+    pub host: HostId,
+    pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    pub kind: InteractionKind,
+    #[serde(default)]
+    pub questions: Vec<InteractionQuestion>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission: Option<InteractionPermission>,
+    pub state: InteractionState,
+    pub created_at: i64,
+    pub expires_at: i64,
+    /// Delivered to the host adapter through the waiter, never through the
+    /// window snapshot. Free text must not leak into activity history.
+    #[serde(skip)]
+    pub answer: Option<InteractionAnswer>,
+    #[serde(skip)]
+    pub closed_at: Option<i64>,
+}
+
+impl Interaction {
+    fn same_request(&self, other: &InteractionRequest) -> bool {
+        other.id == self.id
+            && other.host == self.host
+            && other.session_id == self.session_id
+            && other.title == self.title
+            && other.kind == self.kind
+            && other.questions == self.questions
+            && other.permission == self.permission
+    }
+
+    fn is_expirable(&self) -> bool {
+        matches!(
+            self.state,
+            InteractionState::Pending | InteractionState::Answered
+        )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum InteractionCreate {
+    Created,
+    Existing,
+    Conflict,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum InteractionUpdate {
+    Updated,
+    Unchanged,
+    NotFound,
+    Invalid(String),
+    Conflict(InteractionState),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InteractionAck {
+    pub delivered: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Session {
@@ -363,6 +748,8 @@ pub struct ActivityItem {
 pub struct AppSnapshot {
     pub revision: u64,
     pub sessions: Vec<Session>,
+    #[serde(default)]
+    pub interactions: Vec<Interaction>,
     pub active_session_id: Option<String>,
     pub recent: Vec<ActivityItem>,
     pub pet: PetView,
@@ -394,6 +781,7 @@ impl Celebration {
 #[derive(Debug, Clone)]
 pub struct CoreState {
     sessions: HashMap<String, Session>,
+    interactions: HashMap<String, Interaction>,
     recent: VecDeque<ActivityItem>,
     seen: HashSet<String>,
     seen_order: VecDeque<String>,
@@ -412,6 +800,7 @@ impl CoreState {
     pub fn new() -> Self {
         Self {
             sessions: HashMap::new(),
+            interactions: HashMap::new(),
             recent: VecDeque::new(),
             seen: HashSet::new(),
             seen_order: VecDeque::new(),
@@ -573,6 +962,13 @@ impl CoreState {
                     self.unread = self.unread.saturating_add(1);
                 }
             }
+            EventKind::TurnCancelled => {
+                session.pending = None;
+                session.activity = None;
+                session.progress = None;
+                session.status = SessionStatus::Idle;
+                session.message = summary.clone().or(Some("任务已中止".to_string()));
+            }
             EventKind::TurnFailed => {
                 session.pending = None;
                 session.activity = None;
@@ -671,6 +1067,172 @@ impl CoreState {
         changed
     }
 
+    pub fn interaction(&self, id: &str) -> Option<&Interaction> {
+        self.interactions.get(id)
+    }
+
+    /// Store a host-created request. A retry with the same id and payload is
+    /// idempotent; reusing an id for a different request is rejected.
+    pub fn create_interaction(
+        &mut self,
+        request: InteractionRequest,
+        now_ms: i64,
+    ) -> (InteractionCreate, Option<Interaction>) {
+        if let Some(existing) = self.interactions.get(&request.id) {
+            let outcome = if existing.same_request(&request) {
+                InteractionCreate::Existing
+            } else {
+                InteractionCreate::Conflict
+            };
+            return (outcome, Some(existing.clone()));
+        }
+        let expires_in_ms = request
+            .expires_in_ms
+            .unwrap_or(DEFAULT_INTERACTION_TIMEOUT_MS)
+            .clamp(1_000, 60 * 60 * 1000);
+        let key = format!("{}::{}", request.host.as_str(), request.session_id);
+        if let Some(session) = self.sessions.get_mut(&key) {
+            if request.title.is_some() {
+                session.title = request.title.clone();
+            }
+            session.last_event_at = now_ms;
+        } else {
+            self.sessions.insert(
+                key,
+                Session {
+                    id: request.session_id.clone(),
+                    host: request.host,
+                    surface: Surface::Desktop,
+                    title: request.title.clone(),
+                    cwd: None,
+                    status: SessionStatus::Idle,
+                    activity: None,
+                    progress: None,
+                    message: None,
+                    pending: None,
+                    started_at: now_ms,
+                    last_event_at: now_ms,
+                    ended: false,
+                },
+            );
+        }
+        let interaction = Interaction {
+            id: request.id.clone(),
+            host: request.host,
+            session_id: request.session_id.clone(),
+            title: request.title.clone(),
+            kind: request.kind,
+            questions: request.questions.clone(),
+            permission: request.permission.clone(),
+            state: InteractionState::Pending,
+            created_at: now_ms,
+            expires_at: now_ms.saturating_add(expires_in_ms as i64),
+            answer: None,
+            closed_at: None,
+        };
+        self.interactions
+            .insert(request.id.clone(), interaction.clone());
+        self.unread = self.unread.saturating_add(1);
+        self.revision += 1;
+        (InteractionCreate::Created, Some(interaction))
+    }
+
+    /// Accept one structured user answer. The answer is only visible to the
+    /// waiter, not to snapshots or activity history.
+    pub fn answer_interaction(
+        &mut self,
+        id: &str,
+        answer: InteractionAnswer,
+        now_ms: i64,
+    ) -> InteractionUpdate {
+        let Some(interaction) = self.interactions.get(id).cloned() else {
+            return InteractionUpdate::NotFound;
+        };
+        if interaction.is_expirable() && now_ms >= interaction.expires_at {
+            if let Some(current) = self.interactions.get_mut(id) {
+                current.state = InteractionState::Expired;
+                current.answer = None;
+                current.closed_at = Some(now_ms);
+            }
+            self.revision += 1;
+            return InteractionUpdate::Conflict(InteractionState::Expired);
+        }
+        let normalized = match answer.normalized_for(&interaction) {
+            Ok(answer) => answer,
+            Err(error) => return InteractionUpdate::Invalid(error),
+        };
+        match interaction.state {
+            InteractionState::Pending => {
+                if let Some(current) = self.interactions.get_mut(id) {
+                    current.answer = Some(normalized);
+                    current.state = InteractionState::Answered;
+                }
+                self.revision += 1;
+                InteractionUpdate::Updated
+            }
+            InteractionState::Answered | InteractionState::Confirmed => {
+                let Some(current) = self.interactions.get_mut(id) else {
+                    return InteractionUpdate::NotFound;
+                };
+                if current.answer.as_ref() == Some(&normalized) {
+                    InteractionUpdate::Unchanged
+                } else {
+                    InteractionUpdate::Conflict(interaction.state)
+                }
+            }
+            state => InteractionUpdate::Conflict(state),
+        }
+    }
+
+    /// Stop waiting and discard any not-yet-delivered answer.
+    pub fn cancel_interaction(&mut self, id: &str, now_ms: i64) -> InteractionUpdate {
+        let Some(current) = self.interactions.get_mut(id) else {
+            return InteractionUpdate::NotFound;
+        };
+        match current.state {
+            InteractionState::Pending | InteractionState::Answered => {
+                current.state = InteractionState::Cancelled;
+                current.answer = None;
+                current.closed_at = Some(now_ms);
+                self.revision += 1;
+                InteractionUpdate::Updated
+            }
+            InteractionState::Cancelled | InteractionState::Expired => InteractionUpdate::Unchanged,
+            state => InteractionUpdate::Conflict(state),
+        }
+    }
+
+    /// Record whether the host adapter actually delivered the answer. This is
+    /// only a delivery acknowledgement; it does not claim the tool executed.
+    pub fn acknowledge_interaction(
+        &mut self,
+        id: &str,
+        ack: InteractionAck,
+        now_ms: i64,
+    ) -> InteractionUpdate {
+        let Some(current) = self.interactions.get_mut(id) else {
+            return InteractionUpdate::NotFound;
+        };
+        match current.state {
+            InteractionState::Answered => {
+                current.state = if ack.delivered {
+                    InteractionState::Confirmed
+                } else {
+                    InteractionState::Failed
+                };
+                current.closed_at = Some(now_ms);
+                if !ack.delivered {
+                    current.answer = None;
+                }
+                self.revision += 1;
+                InteractionUpdate::Updated
+            }
+            InteractionState::Confirmed if ack.delivered => InteractionUpdate::Unchanged,
+            InteractionState::Failed if !ack.delivered => InteractionUpdate::Unchanged,
+            state => InteractionUpdate::Conflict(state),
+        }
+    }
+
     /// Expire timed-out prompts and drop stale ended sessions.
     pub fn prune(&mut self, now_ms: i64) -> bool {
         let mut changed = false;
@@ -687,6 +1249,24 @@ impl CoreState {
         if self.sessions.len() != before {
             changed = true;
         }
+        let mut closed_changed = false;
+        for interaction in self.interactions.values_mut() {
+            if interaction.is_expirable() && now_ms >= interaction.expires_at {
+                interaction.state = InteractionState::Expired;
+                interaction.answer = None;
+                interaction.closed_at = Some(now_ms);
+                closed_changed = true;
+            }
+        }
+        let before = self.interactions.len();
+        self.interactions.retain(|_, interaction| {
+            !interaction.closed_at.is_some_and(|closed_at| {
+                now_ms.saturating_sub(closed_at) > INTERACTION_RETENTION_MS
+            })
+        });
+        if closed_changed || self.interactions.len() != before {
+            changed = true;
+        }
         if changed {
             self.revision += 1;
         }
@@ -699,14 +1279,46 @@ impl CoreState {
 
     pub fn snapshot(&self, now_ms: i64) -> AppSnapshot {
         let mut sessions: Vec<Session> = self.sessions.values().cloned().collect();
+        let mut waiting: HashMap<String, InteractionKind> = HashMap::new();
+        for interaction in self
+            .interactions
+            .values()
+            .filter(|interaction| interaction.state == InteractionState::Pending)
+        {
+            let key = format!("{}::{}", interaction.host.as_str(), interaction.session_id);
+            waiting
+                .entry(key)
+                .and_modify(|kind| {
+                    if interaction.kind == InteractionKind::Permission {
+                        *kind = InteractionKind::Permission;
+                    }
+                })
+                .or_insert(interaction.kind);
+        }
+        for session in &mut sessions {
+            let key = format!("{}::{}", session.host.as_str(), session.id);
+            if let Some(kind) = waiting.get(&key) {
+                session.status = match kind {
+                    InteractionKind::Question => SessionStatus::WaitingInput,
+                    InteractionKind::Permission => SessionStatus::WaitingPermission,
+                };
+            }
+        }
         sessions.sort_by(compare_sessions);
         let active = sessions.first();
         let active_session_id = active.map(|s| s.id.clone());
 
         let pet = self.pet_view(active, now_ms);
+        let mut interactions: Vec<Interaction> = self.interactions.values().cloned().collect();
+        interactions.sort_by(|a, b| {
+            a.created_at
+                .cmp(&b.created_at)
+                .then_with(|| a.id.cmp(&b.id))
+        });
         AppSnapshot {
             revision: self.revision,
             sessions,
+            interactions,
             active_session_id,
             recent: self.recent.iter().cloned().collect(),
             pet,
@@ -729,6 +1341,22 @@ impl CoreState {
                     mood: PetMood::Waiting,
                     animation: PetMood::Waiting.animation().to_string(),
                     bubble: Some(pending.title.clone()),
+                    host: Some(session.host),
+                };
+            }
+            if session.status == SessionStatus::WaitingPermission {
+                return PetView {
+                    mood: PetMood::Waiting,
+                    animation: PetMood::Waiting.animation().to_string(),
+                    bubble: Some("请求你的授权".to_string()),
+                    host: Some(session.host),
+                };
+            }
+            if session.status == SessionStatus::WaitingInput {
+                return PetView {
+                    mood: PetMood::Waiting,
+                    animation: PetMood::Waiting.animation().to_string(),
+                    bubble: Some("需要你的回答".to_string()),
                     host: Some(session.host),
                 };
             }
@@ -932,6 +1560,7 @@ fn default_activity_text(kind: &EventKind) -> String {
         EventKind::QuestionRequested => "需要你的回答",
         EventKind::ProgressUpdated => "进行中",
         EventKind::TurnCompleted => "任务完成",
+        EventKind::TurnCancelled => "任务已中止",
         EventKind::TurnFailed => "任务失败",
         EventKind::Notice => "提示",
         EventKind::Heartbeat => "心跳",
@@ -996,6 +1625,34 @@ mod tests {
         assert_eq!(snap.pet.mood, PetMood::Celebrating);
         let later = core.snapshot(1_400 + CELEBRATION_MS + 1);
         assert_eq!(later.pet.mood, PetMood::Idle);
+    }
+
+    #[test]
+    fn cancelled_turn_returns_to_idle_without_celebrating() {
+        let mut core = CoreState::new();
+        core.apply(ev("c1", EventKind::PromptSubmitted, json!({})), 1_000);
+        core.apply(
+            ev("c2", EventKind::ActivityStarted, json!({"label": "处理中"})),
+            1_100,
+        );
+        core.apply(
+            ev(
+                "c3",
+                EventKind::TurnCancelled,
+                json!({"message": "已由用户中止"}),
+            ),
+            1_200,
+        );
+        let snap = core.snapshot(1_300);
+        let session = &snap.sessions[0];
+        assert_eq!(session.status, SessionStatus::Idle);
+        assert_eq!(session.activity, None);
+        assert_eq!(session.message.as_deref(), Some("已由用户中止"));
+        assert_eq!(snap.pet.mood, PetMood::Idle);
+        assert_eq!(
+            serde_json::to_value(EventKind::TurnCancelled).unwrap(),
+            json!("turn.cancelled")
+        );
     }
 
     #[test]
@@ -1275,5 +1932,364 @@ mod tests {
         assert_eq!(core.snapshot(1_000).unread, 1);
         core.mark_read();
         assert_eq!(core.snapshot(1_000).unread, 0);
+    }
+
+    fn question_request(id: &str) -> InteractionRequest {
+        InteractionRequest {
+            id: id.to_string(),
+            host: HostId::Dsh,
+            session_id: "s1".to_string(),
+            title: Some("测试会话".to_string()),
+            kind: InteractionKind::Question,
+            questions: vec![
+                InteractionQuestion {
+                    id: "q1".to_string(),
+                    header: Some("包管理器".to_string()),
+                    question: "用哪个包管理器？".to_string(),
+                    detail: None,
+                    options: vec![
+                        InteractionOption {
+                            label: "pnpm".to_string(),
+                            description: None,
+                        },
+                        InteractionOption {
+                            label: "npm".to_string(),
+                            description: None,
+                        },
+                    ],
+                    multi_select: false,
+                    allow_other: true,
+                },
+                InteractionQuestion {
+                    id: "q2".to_string(),
+                    header: None,
+                    question: "还需要哪些步骤？".to_string(),
+                    detail: Some("可以多选".to_string()),
+                    options: vec![
+                        InteractionOption {
+                            label: "测试".to_string(),
+                            description: Some("运行测试".to_string()),
+                        },
+                        InteractionOption {
+                            label: "文档".to_string(),
+                            description: None,
+                        },
+                    ],
+                    multi_select: true,
+                    allow_other: true,
+                },
+            ],
+            permission: None,
+            expires_in_ms: None,
+        }
+        .normalized(|| "fallback".to_string())
+        .unwrap()
+    }
+
+    fn permission_request(id: &str) -> InteractionRequest {
+        InteractionRequest {
+            id: id.to_string(),
+            host: HostId::Dsh,
+            session_id: "s1".to_string(),
+            title: None,
+            kind: InteractionKind::Permission,
+            questions: Vec::new(),
+            permission: Some(InteractionPermission {
+                tool_name: "bash".to_string(),
+                reason: Some("运行测试".to_string()),
+            }),
+            expires_in_ms: None,
+        }
+        .normalized(|| "fallback".to_string())
+        .unwrap()
+    }
+
+    fn valid_answer() -> InteractionAnswer {
+        InteractionAnswer {
+            answers: vec![
+                InteractionAnswerItem {
+                    id: "q1".to_string(),
+                    selected: vec!["npm".to_string()],
+                    custom: None,
+                },
+                InteractionAnswerItem {
+                    id: "q2".to_string(),
+                    selected: vec!["测试".to_string()],
+                    custom: Some("  补充  ".to_string()),
+                },
+            ],
+            decision: None,
+        }
+    }
+
+    #[test]
+    fn interactions_queue_without_touching_legacy_prompts() {
+        let mut core = CoreState::new();
+        let mut start = ev("start", EventKind::SessionStarted, json!({}));
+        start.host = HostId::Dsh;
+        core.apply(start, 1_000);
+        let mut legacy = ev(
+            "question",
+            EventKind::QuestionRequested,
+            json!({"question": "旧问题", "options": ["是", "否"]}),
+        );
+        legacy.host = HostId::Dsh;
+        core.apply(legacy, 1_100);
+        let (outcome, _) = core.create_interaction(question_request("new-q"), 2_000);
+        assert_eq!(outcome, InteractionCreate::Created);
+        let (outcome, _) = core.create_interaction(permission_request("new-p"), 2_100);
+        assert_eq!(outcome, InteractionCreate::Created);
+        let snap = core.snapshot(2_200);
+        assert_eq!(snap.sessions.len(), 1);
+        assert_eq!(snap.sessions[0].status, SessionStatus::WaitingPermission);
+        assert_eq!(
+            snap.sessions[0].pending.as_ref().unwrap().question,
+            "旧问题"
+        );
+        assert_eq!(snap.pet.mood, PetMood::Waiting);
+        assert_eq!(snap.interactions.len(), 2);
+        assert_eq!(snap.interactions[0].id, "new-q");
+        assert_eq!(snap.interactions[1].id, "new-p");
+        assert!(snap
+            .interactions
+            .iter()
+            .all(|interaction| interaction.state == InteractionState::Pending));
+        assert_eq!(snap.unread, 3);
+
+        // Host lifecycle traffic clears only legacy prompts. New interactions
+        // stay available until answered, cancelled, or expired.
+        let mut done = ev("done", EventKind::TurnCompleted, json!({}));
+        done.host = HostId::Dsh;
+        core.apply(done, 2_300);
+        let snap = core.snapshot(2_400);
+        assert!(snap.sessions[0].pending.is_none());
+        assert_eq!(snap.sessions[0].status, SessionStatus::WaitingPermission);
+        assert_eq!(snap.interactions.len(), 2);
+        assert_eq!(snap.unread, 4);
+        let mut legacy_again = ev(
+            "question2",
+            EventKind::QuestionRequested,
+            json!({"question": "另一个旧问题"}),
+        );
+        legacy_again.host = HostId::Dsh;
+        core.apply(legacy_again, 2_450);
+        assert!(core.answer("question2", json!("是"), 2_500));
+        let snap = core.snapshot(2_600);
+        assert_eq!(snap.interactions.len(), 2);
+        assert!(snap.sessions[0].pending.is_none());
+        assert_eq!(snap.sessions[0].status, SessionStatus::WaitingPermission);
+    }
+
+    #[test]
+    fn question_answers_preserve_labels_and_validate_exactly() {
+        let mut core = CoreState::new();
+        let request = question_request("q");
+        core.create_interaction(request, 1_000);
+        let assert_invalid = |core: &mut CoreState, answer: InteractionAnswer, now: i64| {
+            assert!(matches!(
+                core.answer_interaction("q", answer, now),
+                InteractionUpdate::Invalid(_)
+            ));
+            assert_eq!(
+                core.interaction("q").unwrap().state,
+                InteractionState::Pending
+            );
+        };
+        assert_invalid(
+            &mut core,
+            InteractionAnswer {
+                answers: vec![valid_answer().answers[0].clone()],
+                decision: None,
+            },
+            1_100,
+        );
+        let wrong_label = InteractionAnswer {
+            answers: vec![
+                InteractionAnswerItem {
+                    id: "q1".to_string(),
+                    selected: vec!["yarn".to_string()],
+                    custom: None,
+                },
+                valid_answer().answers[1].clone(),
+            ],
+            decision: None,
+        };
+        assert_invalid(&mut core, wrong_label, 1_100);
+        let mut two_labels = valid_answer();
+        two_labels.answers[0].selected = vec!["pnpm".to_string(), "npm".to_string()];
+        assert_invalid(&mut core, two_labels, 1_100);
+        let mut mixed_single = valid_answer();
+        mixed_single.answers[0].custom = Some("yarn".to_string());
+        assert_invalid(&mut core, mixed_single, 1_100);
+        let mut unknown_id = valid_answer();
+        unknown_id.answers[0].id = "other".to_string();
+        assert_invalid(&mut core, unknown_id, 1_100);
+        assert_eq!(
+            core.snapshot(1_100).interactions[0].state,
+            InteractionState::Pending
+        );
+
+        assert_eq!(
+            core.answer_interaction("q", valid_answer(), 1_200),
+            InteractionUpdate::Updated
+        );
+        assert_eq!(
+            core.answer_interaction("q", valid_answer(), 1_300),
+            InteractionUpdate::Unchanged
+        );
+        let mut changed = valid_answer();
+        changed.answers[0].selected = vec!["pnpm".to_string()];
+        assert_eq!(
+            core.answer_interaction("q", changed, 1_400),
+            InteractionUpdate::Conflict(InteractionState::Answered)
+        );
+        let interaction = core.interaction("q").unwrap();
+        assert_eq!(interaction.state, InteractionState::Answered);
+        let delivered = interaction.answer.as_ref().unwrap();
+        assert_eq!(delivered.answers[0].selected, vec!["npm"]);
+        assert_eq!(delivered.answers[1].selected, vec!["测试"]);
+        assert_eq!(delivered.answers[1].custom.as_deref(), Some("补充"));
+        let exposed = serde_json::to_string(&core.snapshot(1_500)).unwrap();
+        assert!(exposed.contains(r#""state":"answered""#));
+        assert!(!exposed.contains("补充"));
+        assert!(!exposed.contains(r#""answer""#));
+    }
+
+    #[test]
+    fn permission_answers_are_fail_closed_and_acknowledged_separately() {
+        let mut core = CoreState::new();
+        core.create_interaction(permission_request("p1"), 1_000);
+        let snap = core.snapshot(1_000);
+        assert_eq!(snap.sessions[0].status, SessionStatus::WaitingPermission);
+        assert_eq!(snap.pet.mood, PetMood::Waiting);
+        assert_eq!(
+            core.acknowledge_interaction("p1", InteractionAck { delivered: true }, 1_050),
+            InteractionUpdate::Conflict(InteractionState::Pending)
+        );
+        assert_eq!(
+            core.answer_interaction(
+                "p1",
+                InteractionAnswer {
+                    answers: Vec::new(),
+                    decision: Some(InteractionDecision::Reject),
+                },
+                1_100,
+            ),
+            InteractionUpdate::Updated
+        );
+        assert_eq!(
+            core.acknowledge_interaction("p1", InteractionAck { delivered: true }, 1_200),
+            InteractionUpdate::Updated
+        );
+        let confirmed = core.interaction("p1").unwrap();
+        assert_eq!(confirmed.state, InteractionState::Confirmed);
+        assert!(confirmed.answer.is_some());
+        assert_eq!(
+            core.cancel_interaction("p1", 1_300),
+            InteractionUpdate::Conflict(InteractionState::Confirmed)
+        );
+        let same = InteractionAnswer {
+            answers: Vec::new(),
+            decision: Some(InteractionDecision::Reject),
+        };
+        assert_eq!(
+            core.answer_interaction("p1", same, 1_300),
+            InteractionUpdate::Unchanged
+        );
+
+        core.create_interaction(permission_request("p2"), 2_000);
+        let allow = InteractionAnswer {
+            answers: Vec::new(),
+            decision: Some(InteractionDecision::AllowOnce),
+        };
+        assert_eq!(
+            core.answer_interaction("p2", allow.clone(), 2_100),
+            InteractionUpdate::Updated
+        );
+        assert_eq!(
+            core.cancel_interaction("p2", 2_200),
+            InteractionUpdate::Updated
+        );
+        let cancelled = core.interaction("p2").unwrap();
+        assert_eq!(cancelled.state, InteractionState::Cancelled);
+        assert!(cancelled.answer.is_none());
+        assert_eq!(
+            core.acknowledge_interaction("p2", InteractionAck { delivered: true }, 2_300),
+            InteractionUpdate::Conflict(InteractionState::Cancelled)
+        );
+        assert_eq!(
+            core.answer_interaction(
+                "p2",
+                InteractionAnswer {
+                    answers: Vec::new(),
+                    decision: Some(InteractionDecision::Reject),
+                },
+                2_400
+            ),
+            InteractionUpdate::Conflict(InteractionState::Cancelled)
+        );
+
+        core.create_interaction(permission_request("p3"), 3_000);
+        assert_eq!(
+            core.answer_interaction("p3", allow, 3_100),
+            InteractionUpdate::Updated
+        );
+        assert_eq!(
+            core.acknowledge_interaction("p3", InteractionAck { delivered: false }, 3_200),
+            InteractionUpdate::Updated
+        );
+        assert_eq!(
+            core.interaction("p3").unwrap().state,
+            InteractionState::Failed
+        );
+        assert!(core.interaction("p3").unwrap().answer.is_none());
+        assert_eq!(
+            serde_json::from_value::<InteractionAnswer>(json!({"decision": "allow"}))
+                .unwrap_err()
+                .to_string()
+                .is_empty(),
+            false
+        );
+        assert_eq!(
+            serde_json::to_value(InteractionDecision::AllowOnce).unwrap(),
+            json!("allow-once")
+        );
+    }
+
+    #[test]
+    fn interaction_ids_are_idempotent_and_expiry_keeps_display_history_briefly() {
+        let mut core = CoreState::new();
+        let mut request = question_request("same");
+        request.expires_in_ms = Some(1_000);
+        assert_eq!(
+            core.create_interaction(request.clone(), 1_000).0,
+            InteractionCreate::Created
+        );
+        assert_eq!(
+            core.create_interaction(request.clone(), 1_500).0,
+            InteractionCreate::Existing
+        );
+        assert_eq!(core.interaction("same").unwrap().expires_at, 2_000);
+        assert_eq!(core.snapshot(1_500).unread, 1);
+        let mut changed = request;
+        changed.questions[0].question = "不同的问题".to_string();
+        assert_eq!(
+            core.create_interaction(changed, 1_600).0,
+            InteractionCreate::Conflict
+        );
+        assert!(!core.prune(1_999));
+        assert!(core.prune(2_000));
+        assert_eq!(
+            core.interaction("same").unwrap().state,
+            InteractionState::Expired
+        );
+        assert_eq!(
+            core.answer_interaction("same", valid_answer(), 2_100),
+            InteractionUpdate::Conflict(InteractionState::Expired)
+        );
+        assert!(!core.prune(2_000 + INTERACTION_RETENTION_MS));
+        assert!(core.interaction("same").is_some());
+        assert!(core.prune(2_000 + INTERACTION_RETENTION_MS + 1));
+        assert!(core.interaction("same").is_none());
     }
 }

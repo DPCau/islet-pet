@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Islet Pet · DeepSeek Harness bridge",
+    "description": "Show DeepSeek Harness prompts in Islet Pet and return your per-request answers and one-time approvals. Islet Pet must be running."
+  }
+}

@@ -59,18 +59,22 @@ fn events_for(id: &str) -> Vec<String> {
             "Notification",
         ],
         "antigravity" => &["SessionStart", "PostToolUse", "PostInvocation", "Stop"],
-        "dsh" => &["turn/start", "tool/call", "tool/result", "turn/end"],
+        "dsh" => &[
+            "session/event",
+            "approval/request",
+            "user-questions/request",
+        ],
         _ => &[],
     };
     events.iter().map(|event| (*event).to_string()).collect()
 }
 
-fn capabilities_for(id: &str) -> HostCapabilities {
+fn capabilities_for(id: &str, installed: bool) -> HostCapabilities {
     match id {
         "dsh" => HostCapabilities {
-            answer: false,
+            answer: installed,
             notify: false,
-            observe: true,
+            observe: installed,
         },
         _ => HostCapabilities {
             answer: false,
@@ -108,9 +112,9 @@ fn note_for(raw: &HostDescriptor) -> Option<String> {
     }
     match raw.id.as_str() {
         "dsh" => Some(if raw.installed {
-            "已检测到桥接插件。DSH 无通用 hooks，插件需重载后生效。".to_string()
+            "已检测到桥接插件。请确认它已在 DeepSeek Harness 中启用，并重载或重启；本应用不会改写 DeepSeek Harness 的配置。".to_string()
         } else {
-            "DSH 无通用 hooks，需要通过 Cordis 插件桥接；本应用暂不自动写入。".to_string()
+            "未检测到桥接插件。请通过 DeepSeek Harness 的插件管理或 dsh plugin 安装 integrations/deepseek-harness；本应用只检测，不会改写 DeepSeek Harness 的配置。".to_string()
         }),
         "claude_code" => raw.note.clone().or_else(|| {
             Some(
@@ -133,7 +137,7 @@ fn note_for(raw: &HostDescriptor) -> Option<String> {
 fn view(raw: HostDescriptor) -> HostView {
     let status = normalize_status(&raw);
     HostView {
-        capabilities: capabilities_for(&raw.id),
+        capabilities: capabilities_for(&raw.id, raw.installed),
         events: events_for(&raw.id),
         note: note_for(&raw),
         id: raw.id,
@@ -160,7 +164,10 @@ pub fn set_enabled(host_id: &str, enabled: bool) -> Result<HostView, String> {
         return Err("通用宿主不需要安装配置".to_string());
     }
     if id == HostId::Dsh {
-        return Err("当前版本仅检测 DSH，未提供自动接入。".to_string());
+        return Err(
+            "DeepSeek Harness 通过单独的 Host-only 桥接插件接入。请在 DeepSeek Harness 中安装并启用插件，本应用不会改写其配置。"
+                .to_string(),
+        );
     }
     let home = host_home();
     let backup_root = crate::settings::data_dir().join("backups");
@@ -227,5 +234,62 @@ fn executable_name() -> &'static str {
         "islet-hook.exe"
     } else {
         "islet-hook"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dsh(installed: bool) -> HostDescriptor {
+        HostDescriptor {
+            id: "dsh".to_string(),
+            name: "DeepSeek Harness".to_string(),
+            surfaces: vec!["desktop".to_string()],
+            detected: true,
+            installed,
+            config_path: None,
+            status: if installed {
+                "connected"
+            } else {
+                "not_connected"
+            }
+            .to_string(),
+            note: Some("来自检测层的说明".to_string()),
+        }
+    }
+
+    #[test]
+    fn dsh_uses_its_full_name_and_only_advertises_installed_capabilities() {
+        assert_eq!(HostId::Dsh.label(), "DeepSeek Harness");
+        assert_eq!(
+            events_for("dsh"),
+            vec![
+                "session/event",
+                "approval/request",
+                "user-questions/request"
+            ]
+        );
+        let absent = capabilities_for("dsh", false);
+        assert!(!absent.answer && !absent.notify && !absent.observe);
+        let installed = capabilities_for("dsh", true);
+        assert!(installed.answer && !installed.notify && installed.observe);
+    }
+
+    #[test]
+    fn dsh_requires_host_review_after_the_plugin_manifest_appears() {
+        let present = view(dsh(true));
+        assert_eq!(present.status, "needs_review");
+        assert_eq!(present.name, "DeepSeek Harness");
+        assert!(present.capabilities.answer && present.capabilities.observe);
+        let note = present.note.unwrap_or_default();
+        assert!(note.contains("启用"));
+        assert!(note.contains("不会改写"));
+        assert!(note.contains("DeepSeek Harness"));
+
+        let absent = view(dsh(false));
+        assert_eq!(absent.status, "unsupported");
+        assert!(!absent.capabilities.answer && !absent.capabilities.observe);
+        assert!(absent.note.unwrap_or_default().contains("dsh plugin"));
     }
 }

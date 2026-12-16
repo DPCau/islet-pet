@@ -1,7 +1,17 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
+import { latestResolvedInteraction, pendingInteractions } from "../lib/interactionDraft";
+import { HOST_LABEL } from "../lib/hostLabels";
 import { useSnapshot } from "../lib/useSnapshot";
-import type { ActivityItem, HostId, PendingPrompt, Session, SessionStatus } from "../lib/types";
+import type {
+  ActivityItem,
+  Interaction,
+  InteractionAnswer,
+  PendingPrompt,
+  Session,
+  SessionStatus,
+} from "../lib/types";
+import { InteractionCard } from "../components/InteractionCard";
 import {
   ChatIcon,
   ChevronDown,
@@ -10,16 +20,6 @@ import {
   ShieldIcon,
   SparkleIcon,
 } from "../components/Icons";
-
-const HOST_LABEL: Record<HostId, string> = {
-  claude_code: "Claude Code",
-  codex: "Codex",
-  workbuddy: "WorkBuddy",
-  workbuddy_cli: "WorkBuddy CLI",
-  antigravity: "Antigravity",
-  dsh: "DSH",
-  generic: "通用",
-};
 
 const SURFACE_LABEL: Record<string, string> = {
   cli: "CLI",
@@ -38,7 +38,13 @@ const STATUS_LABEL: Record<SessionStatus, string> = {
 
 function statusClass(session?: Session): "idle" | "working" | "waiting" | "failed" {
   if (!session) return "idle";
-  if (session.pending) return "waiting";
+  if (
+    session.pending ||
+    session.status === "waiting_input" ||
+    session.status === "waiting_permission"
+  ) {
+    return "waiting";
+  }
   if (session.status === "failed") return "failed";
   if (session.status === "working") return "working";
   return "idle";
@@ -58,6 +64,7 @@ function fmtTime(ts: number): string {
 
 function timelineClass(item: ActivityItem): string {
   if (item.kind === "turn.failed") return "failed";
+  if (item.kind === "turn.cancelled") return "cancelled";
   if (item.kind === "question.requested" || item.kind === "permission.requested") return "waiting";
   return "";
 }
@@ -74,12 +81,26 @@ export function Island() {
   const [other, setOther] = useState("");
   const [multi, setMulti] = useState<string[]>([]);
   const [toast, setToast] = useState<string | null>(null);
+  const [interactionBusy, setInteractionBusy] = useState(false);
   const panelRef = useRef<HTMLDivElement>(null);
   const autoOpened = useRef(false);
   const toastTimer = useRef<number | undefined>(undefined);
 
   const active = snapshot.sessions[0];
   const pending = active?.pending;
+  const queuedInteractions = pendingInteractions(snapshot.interactions);
+  const pendingInteraction = queuedInteractions[0];
+  const resolvedInteraction = latestResolvedInteraction(snapshot.interactions);
+  const interactionSession = (interaction?: Interaction) =>
+    interaction
+      ? snapshot.sessions.find(
+          (session) =>
+            session.host === interaction.host && session.id === interaction.sessionId,
+        )
+      : undefined;
+  const pendingInteractionSession = interactionSession(pendingInteraction);
+  const headerSession = pendingInteraction ? pendingInteractionSession ?? active : active;
+  const focusedHost = pendingInteraction ? pendingInteraction.host : headerSession?.host;
   const orb = statusClass(active);
 
   const showToast = (text: string) => {
@@ -90,7 +111,11 @@ export function Island() {
 
   useEffect(() => {
     if (!ready) return;
-    if (!autoOpened.current && snapshot.sessions.some((s) => s.pending)) {
+    if (
+      !autoOpened.current &&
+      (snapshot.sessions.some((s) => s.pending) ||
+        (snapshot.interactions ?? []).some((interaction) => interaction.state === "pending"))
+    ) {
       autoOpened.current = true;
       setExpanded(true);
     }
@@ -166,9 +191,25 @@ export function Island() {
     void answer(prompt, { answer: multi });
   };
 
+  const answerInteraction = async (answer: InteractionAnswer) => {
+    if (!pendingInteraction || interactionBusy) return;
+    setInteractionBusy(true);
+    try {
+      await api.answerInteraction(pendingInteraction.id, answer);
+    } catch (e) {
+      showToast(String(e));
+    } finally {
+      setInteractionBusy(false);
+    }
+  };
+
   const collapseText = !active
     ? "待命中"
-    : pending
+    : pendingInteraction
+      ? pendingInteraction.kind === "question"
+        ? "等你回答"
+        : "等你授权"
+      : pending
       ? pending.kind === "question.requested"
         ? "等你回答"
         : "等你授权"
@@ -185,7 +226,9 @@ export function Island() {
         >
           <span className={`status-orb ${orb}`} />
           <span className="island-title">
-            <span className="island-host">{active ? HOST_LABEL[active.host] : "ISLET"}</span>
+            <span className="island-host">
+              {focusedHost ? HOST_LABEL[focusedHost] : "ISLET"}
+            </span>
             <span className="island-state">{collapseText}</span>
           </span>
           <span className="island-meta">
@@ -214,15 +257,17 @@ export function Island() {
           <span className={`status-orb ${orb}`} />
           <div className="island-header-main">
             <div className="island-header-title">
-              {active ? active.title || active.activity || "AI 会话" : "Islet Pet"}
+              {headerSession
+                ? headerSession.title || headerSession.activity || "AI 会话"
+                : "Islet Pet"}
             </div>
             <div className="island-header-sub">
-              {active ? (
+              {headerSession ? (
                 <>
-                  <span className="host-chip">{HOST_LABEL[active.host]}</span>
-                  <span>{SURFACE_LABEL[active.surface] ?? active.surface}</span>
+                  <span className="host-chip">{HOST_LABEL[headerSession.host]}</span>
+                  <span>{SURFACE_LABEL[headerSession.surface] ?? headerSession.surface}</span>
                   <span>·</span>
-                  <span>{STATUS_LABEL[active.status]}</span>
+                  <span>{STATUS_LABEL[headerSession.status]}</span>
                 </>
               ) : (
                 <span>兼容但不依赖任何 AI 宿主</span>
@@ -240,7 +285,17 @@ export function Island() {
         </div>
 
         <div className="island-body">
-          {pending ? (
+          {pendingInteraction ? (
+            <InteractionCard
+              key={pendingInteraction.id}
+              interaction={pendingInteraction}
+              session={pendingInteractionSession}
+              queueCount={queuedInteractions.length - 1}
+              busy={interactionBusy}
+              onSubmit={(answer) => void answerInteraction(answer)}
+              onError={showToast}
+            />
+          ) : pending ? (
             <div className="prompt-card" role="alertdialog" aria-label={pending.title}>
               <div className="prompt-eyebrow">
                 {pending.kind === "question.requested" ? <ChatIcon /> : <ShieldIcon />}
@@ -303,6 +358,16 @@ export function Island() {
                 </form>
               )}
             </div>
+          ) : resolvedInteraction ? (
+            <InteractionCard
+              key={resolvedInteraction.id}
+              interaction={resolvedInteraction}
+              session={interactionSession(resolvedInteraction)}
+              queueCount={0}
+              busy={false}
+              onSubmit={() => undefined}
+              onError={showToast}
+            />
           ) : active ? (
             <div className={`state-card ${active.status === "working" ? "active" : ""}`}>
               <div className="state-top">
