@@ -69,4 +69,4 @@ HTTP 请求默认最多等待 120 秒，等待时间限制在 1 至 600 秒。�
 
 ## 窗口与本地数据
 
-灵动岛和桌宠使用透明置顶窗口；设置使用普通窗口。应用偏好与桌宠位置写入 `~/.islet-pet/settings.json`，改写已有宿主配置前将备份放在 `~/.islet-pet/backups/`。hook 转发诊断写入 `~/.islet-pet/logs/hook.log`。Codex 宠物包只读。
+灵动岛和桌宠使用透明置顶窗口；设置使用普通窗口。应用偏好与桌宠位置写入 `~/.islet-pet/settings.json`，改写已有宿主配置前将备份放在 `~/.islet-pet/backups/`。hook 转发诊断写入 `~/.islet-pet/logs/hook.log`。Codex 宠物包只读，见 [宠物包格式](pet-format.md)。
