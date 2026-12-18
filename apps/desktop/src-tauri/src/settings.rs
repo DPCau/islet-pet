@@ -69,6 +69,8 @@ pub fn host_home() -> PathBuf {
 pub struct Settings {
     pub appearance: Appearance,
     pub update_proxy: UpdateProxy,
+    pub dock_visible: bool,
+    pub menu_bar_icon: bool,
     pub island_enabled: bool,
     pub pet_enabled: bool,
     pub pet_id: String,
@@ -95,6 +97,8 @@ impl Default for Settings {
         Self {
             appearance: Appearance::Auto,
             update_proxy: UpdateProxy::default(),
+            dock_visible: true,
+            menu_bar_icon: false,
             island_enabled: true,
             pet_enabled: true,
             pet_id: crate::pets::BUILTIN_ID.into(),
@@ -158,6 +162,8 @@ impl Settings {
 pub struct SettingsPatch {
     pub appearance: Option<Appearance>,
     pub update_proxy: Option<UpdateProxy>,
+    pub dock_visible: Option<bool>,
+    pub menu_bar_icon: Option<bool>,
     pub island_enabled: Option<bool>,
     pub pet_enabled: Option<bool>,
     pub pet_id: Option<String>,
@@ -188,6 +194,8 @@ impl SettingsPatch {
         update_fields!(
             appearance,
             update_proxy,
+            dock_visible,
+            menu_bar_icon,
             island_enabled,
             pet_enabled,
             pet_id,
@@ -347,6 +355,35 @@ mod tests {
             json!({"updateProxy":{"mode":"manual","address":"http://name:secret@localhost:8888"}});
         assert!(store.patch(serde_json::from_value(bad).unwrap()).is_err());
         assert_eq!(fs::read(&path).unwrap(), before);
+    }
+
+    #[test]
+    fn application_entry_preferences_default_for_legacy_files_and_persist_together() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        fs::write(&path, json!({"petEnabled": false}).to_string()).unwrap();
+        let store = SettingsStore::load(dir.path());
+        let initial = store.get().settings;
+        assert!(initial.dock_visible);
+        assert!(!initial.menu_bar_icon);
+
+        let saved = store
+            .patch(
+                serde_json::from_value(json!({
+                    "dockVisible": false,
+                    "menuBarIcon": true
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        assert!(!saved.settings.dock_visible);
+        assert!(saved.settings.menu_bar_icon);
+        assert!(!saved.settings.pet_enabled);
+
+        let reloaded = SettingsStore::load(dir.path()).get().settings;
+        assert!(!reloaded.dock_visible);
+        assert!(reloaded.menu_bar_icon);
+        assert!(!reloaded.pet_enabled);
     }
 
     #[test]

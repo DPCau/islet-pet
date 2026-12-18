@@ -26,6 +26,8 @@ use std::fs;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+#[cfg(desktop)]
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, State};
 #[cfg(not(target_os = "macos"))]
 use tauri::{LogicalPosition, LogicalSize};
@@ -426,6 +428,17 @@ fn apply_appearance(app: &AppHandle, appearance: settings::Appearance) {
     }
 }
 
+fn apply_app_chrome(app: &AppHandle, settings: &Settings) {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = app.set_dock_visibility(settings.dock_visible);
+    }
+    #[cfg(desktop)]
+    if let Some(tray) = app.tray_by_id("main") {
+        let _ = tray.set_visible(settings.menu_bar_icon);
+    }
+}
+
 #[tauri::command]
 fn save_settings(
     app: AppHandle,
@@ -434,6 +447,7 @@ fn save_settings(
 ) -> Result<SettingsView, String> {
     let revoke_rpc = patch.codex_app_server_interactions == Some(false);
     let changes_appearance = patch.appearance.is_some();
+    let changes_app_chrome = patch.dock_visible.is_some() || patch.menu_bar_icon.is_some();
     let changes_visibility = patch.island_enabled.is_some() || patch.pet_enabled.is_some();
     #[cfg(not(target_os = "macos"))]
     let changes_offset = patch.island_top_offset.is_some();
@@ -443,6 +457,9 @@ fn save_settings(
         .map_err(|error| error.to_string())?;
     if changes_appearance {
         apply_appearance(&app, saved.settings.appearance);
+    }
+    if changes_app_chrome {
+        apply_app_chrome(&app, &saved.settings);
     }
     if revoke_rpc {
         state.revoke_source(
@@ -849,6 +866,7 @@ pub fn run() {
             }
             #[cfg(target_os = "macos")]
             macos_windows::setup(app.handle());
+            apply_app_chrome(app.handle(), &initial_settings);
             apply_visibility(app.handle(), &initial_settings);
 
             let app_handle = app.handle().clone();
@@ -909,6 +927,15 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building Islet Pet")
         .run(|_app, _event| {
+            #[cfg(desktop)]
+            if let tauri::RunEvent::TrayIconEvent(TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            }) = &_event
+            {
+                let _ = show_settings(_app);
+            }
             #[cfg(target_os = "macos")]
             if let tauri::RunEvent::Reopen { .. } = _event {
                 let _ = show_settings(_app);

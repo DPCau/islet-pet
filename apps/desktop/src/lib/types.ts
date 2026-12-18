@@ -235,6 +235,8 @@ export interface UpdateInfo {
 export interface Settings {
   appearance: Appearance;
   updateProxy: UpdateProxy;
+  dockVisible: boolean;
+  menuBarIcon: boolean;
   islandEnabled: boolean;
   petEnabled: boolean;
   petId: string;

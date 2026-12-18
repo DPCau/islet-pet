@@ -466,6 +466,28 @@ export function Settings() {
               </div>
             </div>
 
+            <div className="section">
+              <div className="section-label">应用入口</div>
+              <div className="panel">
+                <div className="row">
+                  <div className="row-main">
+                    <div className="row-title">在 Dock 中显示图标</div>
+                    <div className="row-desc">关闭后应用仍在运行，可从灵动岛、桌宠或菜单栏图标打开设置。</div>
+                  </div>
+                  <Toggle label="在 Dock 中显示图标" checked={settings.dockVisible ?? true}
+                    onChange={(dockVisible) => void update({ dockVisible })} />
+                </div>
+                <div className="row">
+                  <div className="row-main">
+                    <div className="row-title">在菜单栏显示图标</div>
+                    <div className="row-desc">点击菜单栏图标可快速打开设置。只在你开启时占用菜单栏位置。</div>
+                  </div>
+                  <Toggle label="在菜单栏显示图标" checked={settings.menuBarIcon ?? false}
+                    onChange={(menuBarIcon) => void update({ menuBarIcon })} />
+                </div>
+              </div>
+            </div>
+
             <div className="section island-display-settings">
               <div className="section-label">灵动岛 · 状态展示</div>
               <div className="panel">

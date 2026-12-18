@@ -7,6 +7,8 @@ import type { Settings, SettingsPatch } from "./types";
 const DEFAULT: Settings = {
   appearance: "auto",
   updateProxy: { mode: "system" },
+  dockVisible: true,
+  menuBarIcon: false,
   islandEnabled: true,
   petEnabled: true,
   petId: "iPets-default",
