@@ -1,0 +1,10 @@
+menu "Islet Pet"
+
+    config ISLET_SNAPSHOT_PREVIEW
+        bool "Enable offline snapshot preview"
+        default n
+        help
+            Add a preview page with built-in synthetic snapshots. No radio,
+            host integration, or settings writes are used by the preview.
+
+endmenu

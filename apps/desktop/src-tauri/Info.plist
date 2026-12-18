@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>NSBluetoothAlwaysUsageDescription</key>
+  <string>用于在你主动扫描时列出附近广播 Islet Pet 协议服务的蓝牙设备，并仅连接你在设置中选择的设备；不会自动连接。</string>
+</dict>
+</plist>

@@ -1,10 +1,18 @@
 //! Islet Pet desktop shell: island, pet, settings and local ingress.
 
+pub mod devices;
+mod display;
 mod hosts;
 mod ingress;
+#[cfg(any(target_os = "macos", test))]
+mod island_animation;
+mod island_status;
+#[cfg(target_os = "macos")]
+mod macos_windows;
 mod pets;
 mod settings;
 mod state;
+mod task_source;
 
 use islet_core::{
     CoreState, EventKind, HostId, InteractionAnswer, InteractionState, InteractionUpdate,
@@ -17,8 +25,11 @@ use std::fs;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
+#[cfg(not(target_os = "macos"))]
+use tauri::{LogicalPosition, LogicalSize};
 
+#[cfg(not(target_os = "macos"))]
 const ISLAND_COLLAPSED: (f64, f64) = (180.0, 40.0);
 const PET_WINDOW: (f64, f64) = (240.0, 320.0);
 
@@ -36,6 +47,7 @@ fn write_runtime_file(dir: &Path, runtime: &RuntimeInfo) -> std::io::Result<()> 
     settings::write_private_json(&path, &payload)
 }
 
+#[cfg(not(target_os = "macos"))]
 fn monitor_rect(window: &tauri::WebviewWindow) -> Option<(f64, f64, f64, f64)> {
     let monitor = window.primary_monitor().ok().flatten()?;
     let scale = monitor.scale_factor();
@@ -49,14 +61,7 @@ fn monitor_rect(window: &tauri::WebviewWindow) -> Option<(f64, f64, f64, f64)> {
     ))
 }
 
-fn top_floor() -> f64 {
-    if cfg!(target_os = "macos") {
-        28.0
-    } else {
-        0.0
-    }
-}
-
+#[cfg(not(target_os = "macos"))]
 fn position_island(
     window: &tauri::WebviewWindow,
     width: f64,
@@ -65,13 +70,14 @@ fn position_island(
 ) -> tauri::Result<()> {
     if let Some((x0, y0, w, _)) = monitor_rect(window) {
         let left = x0 + (w - width) / 2.0;
-        let top = y0 + offset.max(top_floor());
+        let top = y0 + offset;
         window.set_position(LogicalPosition::new(left, top))?;
     }
     window.set_size(LogicalSize::new(width, height))?;
     Ok(())
 }
 
+#[cfg(not(target_os = "macos"))]
 fn position_pet(window: &tauri::WebviewWindow, settings: &Settings) -> tauri::Result<()> {
     if let (Some(x), Some(y)) = (settings.pet_x, settings.pet_y) {
         return window.set_position(LogicalPosition::new(x, y));
@@ -85,6 +91,7 @@ fn position_pet(window: &tauri::WebviewWindow, settings: &Settings) -> tauri::Re
 }
 
 fn apply_visibility(app: &AppHandle, settings: &Settings) {
+    #[cfg(not(target_os = "macos"))]
     if let Some(window) = app.get_webview_window("island") {
         if settings.island_enabled {
             let _ = window.show();
@@ -92,6 +99,9 @@ fn apply_visibility(app: &AppHandle, settings: &Settings) {
             let _ = window.hide();
         }
     }
+    #[cfg(target_os = "macos")]
+    macos_windows::pet_visibility(app, settings.pet_enabled);
+    #[cfg(not(target_os = "macos"))]
     if let Some(window) = app.get_webview_window("pet") {
         if settings.pet_enabled {
             let _ = window.show();
@@ -159,6 +169,7 @@ fn run_demo(state: &AppState, kind: &str) -> Result<(), String> {
         "reset" => {
             *core = CoreState::new();
             state.pending_replies.lock().unwrap().clear();
+            *state.demo_prompt.lock().unwrap() = None;
         }
         "prompt" | "session" => {
             demo_ensure(&mut core, now, true);
@@ -235,6 +246,14 @@ fn run_demo(state: &AppState, kind: &str) -> Result<(), String> {
         }
         other => return Err(format!("未知演示类型：{other}")),
     }
+    if matches!(kind, "question" | "permission") {
+        *state.demo_prompt.lock().unwrap() = core
+            .snapshot(now)
+            .sessions
+            .into_iter()
+            .find(|session| session.host == HostId::Codex && session.id == "demo-aurora")
+            .and_then(|session| session.pending.map(|prompt| prompt.event_id));
+    }
     drop(core);
     state.publish();
     Ok(())
@@ -251,7 +270,96 @@ fn get_runtime_info(state: State<'_, Arc<AppState>>) -> RuntimeInfo {
 
 #[tauri::command]
 fn get_snapshot(state: State<'_, Arc<AppState>>) -> WindowSnapshot {
-    state.window_snapshots.capture(&state.core, false)
+    state.capture(false)
+}
+
+#[tauri::command]
+fn get_device_discovery(state: State<'_, Arc<AppState>>) -> devices::DeviceDiscoveryView {
+    state.device_discovery.view()
+}
+
+#[tauri::command]
+async fn start_device_discovery(
+    state: State<'_, Arc<AppState>>,
+) -> Result<devices::DeviceDiscoveryView, String> {
+    let discovery = state.device_discovery.clone();
+    discovery.start().await
+}
+
+#[tauri::command]
+async fn stop_device_discovery(
+    state: State<'_, Arc<AppState>>,
+) -> Result<devices::DeviceDiscoveryView, String> {
+    let discovery = state.device_discovery.clone();
+    Ok(discovery.stop().await)
+}
+
+#[tauri::command]
+async fn clear_device_discovery(
+    state: State<'_, Arc<AppState>>,
+) -> Result<devices::DeviceDiscoveryView, String> {
+    let discovery = state.device_discovery.clone();
+    Ok(discovery.clear().await)
+}
+
+#[tauri::command]
+fn select_discovered_device(
+    state: State<'_, Arc<AppState>>,
+    id: String,
+) -> Result<devices::DeviceDiscoveryView, String> {
+    state.device_discovery.select(&id)
+}
+
+#[tauri::command]
+fn get_device_link(state: State<'_, Arc<AppState>>) -> devices::DeviceLinkView {
+    state.device_link.view()
+}
+
+#[tauri::command]
+fn companion_trust(state: State<'_, Arc<AppState>>) -> Value {
+    let binding = state.device_trust.binding();
+    let confirmation = state.device_trust.confirmation.lock().unwrap();
+    json!({"saved": binding.is_some(), "confirmation": confirmation.as_ref().map(|c| &c.code)})
+}
+
+#[tauri::command]
+fn confirm_companion(state: State<'_, Arc<AppState>>, code: String) -> Result<(), String> {
+    let mut confirmation = state.device_trust.confirmation.lock().unwrap();
+    let item = confirmation
+        .as_mut()
+        .filter(|item| item.code == code)
+        .ok_or_else(|| "设备确认已失效，请重新连接".to_owned())?;
+    item.accepted = true;
+    Ok(())
+}
+
+#[tauri::command]
+fn forget_companion(state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    let mut confirmation = state.device_trust.confirmation.lock().unwrap();
+    *confirmation = None;
+    state
+        .device_trust
+        .forget()
+        .map_err(|_| "无法撤销设备信任".into())
+}
+
+#[tauri::command]
+async fn connect_selected_device(
+    state: State<'_, Arc<AppState>>,
+) -> Result<devices::DeviceLinkView, String> {
+    let target = state.device_discovery.selected_target()?;
+    let _ = state.device_discovery.stop().await;
+    let link = state.device_link.clone();
+    link.connect(state.inner().clone(), target).await
+}
+
+#[tauri::command]
+async fn disconnect_device(
+    state: State<'_, Arc<AppState>>,
+) -> Result<devices::DeviceLinkView, String> {
+    let link = state.device_link.clone();
+    link.disconnect(state.inner()).await?;
+    Ok(link.view())
 }
 
 #[tauri::command]
@@ -292,9 +400,9 @@ fn answer_interaction(
             InteractionState::Answered | InteractionState::Confirmed => {
                 "这个问题已经回答过了".to_string()
             }
-            InteractionState::Cancelled => "DeepSeek Harness 已取消这个请求".to_string(),
+            InteractionState::Cancelled => "宿主已取消这个请求".to_string(),
             InteractionState::Expired => "这个请求已超时".to_string(),
-            InteractionState::Failed => "DeepSeek Harness 未接收这个回答".to_string(),
+            InteractionState::Failed => "宿主未接收这个回答".to_string(),
             InteractionState::Pending => "当前状态不能提交回答".to_string(),
         }),
     }
@@ -311,15 +419,26 @@ fn save_settings(
     state: State<'_, Arc<AppState>>,
     patch: SettingsPatch,
 ) -> Result<SettingsView, String> {
+    let revoke_rpc = patch.codex_app_server_interactions == Some(false);
     let changes_visibility = patch.island_enabled.is_some() || patch.pet_enabled.is_some();
+    #[cfg(not(target_os = "macos"))]
     let changes_offset = patch.island_top_offset.is_some();
     let saved = state
         .settings
         .patch(patch)
         .map_err(|error| error.to_string())?;
+    if revoke_rpc {
+        state.revoke_source(
+            islet_core::HostId::Codex,
+            islet_core::InteractionSource::CodexAppServer,
+        );
+    }
     if changes_visibility {
         apply_visibility(&app, &saved.settings);
     }
+    #[cfg(target_os = "macos")]
+    macos_windows::settings_changed(&app, &saved.settings);
+    #[cfg(not(target_os = "macos"))]
     if changes_offset {
         if let Some(window) = app.get_webview_window("island") {
             let _ = position_island(
@@ -330,6 +449,73 @@ fn save_settings(
             );
         }
     }
+    let saved = state.settings.get();
+    let _ = app.emit("islet://settings", &saved);
+    Ok(saved)
+}
+
+#[tauri::command]
+fn take_board_handoff(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
+) -> Option<Value> {
+    if window.label() != "island" || devices::tasks::locked() {
+        return None;
+    }
+    state.board_handoff.lock().unwrap().take()
+}
+
+#[tauri::command]
+fn get_island_presentation() -> serde_json::Value {
+    #[cfg(target_os = "macos")]
+    {
+        json!(macos_windows::presentation())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Value::Null
+    }
+}
+
+#[tauri::command]
+fn get_island_displays() -> serde_json::Value {
+    #[cfg(target_os = "macos")]
+    {
+        json!(macos_windows::displays())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        json!([])
+    }
+}
+
+#[tauri::command]
+fn save_island_display(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    id: String,
+    display: display::IslandDisplaySettings,
+    reset_geometry: bool,
+) -> Result<SettingsView, String> {
+    #[cfg(target_os = "macos")]
+    if !macos_windows::displays()
+        .iter()
+        .any(|screen| screen.id == id)
+    {
+        return Err("显示器已断开".into());
+    }
+    #[cfg(target_os = "macos")]
+    let preview = reset_geometry || display.changes_geometry();
+    let saved = state
+        .settings
+        .save_display(id.clone(), display, reset_geometry)
+        .map_err(|error| error.to_string())?;
+    #[cfg(target_os = "macos")]
+    if preview {
+        macos_windows::preview(&id);
+    }
+    #[cfg(target_os = "macos")]
+    macos_windows::settings_changed(&app, &saved.settings);
     let _ = app.emit("islet://settings", &saved);
     Ok(saved)
 }
@@ -341,13 +527,22 @@ fn set_island_size(
     width: f64,
     height: f64,
 ) -> Result<(), String> {
-    let width = width.clamp(160.0, 480.0);
-    let height = height.clamp(36.0, 900.0);
-    let window = app
-        .get_webview_window("island")
-        .ok_or_else(|| "island window is not available".to_string())?;
-    let offset = state.settings.get().settings.island_top_offset;
-    position_island(&window, width, height, offset).map_err(|error| error.to_string())
+    #[cfg(target_os = "macos")]
+    {
+        let _ = (state, width);
+        macos_windows::size(&app, height);
+        Ok(())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let width = width.clamp(160.0, 480.0);
+        let height = height.clamp(36.0, 900.0);
+        let window = app
+            .get_webview_window("island")
+            .ok_or_else(|| "island window is not available".to_string())?;
+        let offset = state.settings.get().settings.island_top_offset;
+        position_island(&window, width, height, offset).map_err(|error| error.to_string())
+    }
 }
 
 #[tauri::command]
@@ -369,15 +564,26 @@ fn show_settings(app: &AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn show_island(app: AppHandle) -> Result<(), String> {
-    if let Some(window) = app.get_webview_window("island") {
-        window.show().map_err(|error| error.to_string())?;
+fn show_island(app: AppHandle, display_id: Option<String>) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        macos_windows::show(&app, display_id.as_deref())
     }
-    Ok(())
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = display_id;
+        if let Some(window) = app.get_webview_window("island") {
+            window.show().map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    }
 }
 
 #[tauri::command]
 fn hide_island(app: AppHandle) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    macos_windows::hide(&app);
+    #[cfg(not(target_os = "macos"))]
     if let Some(window) = app.get_webview_window("island") {
         window.hide().map_err(|error| error.to_string())?;
     }
@@ -386,6 +592,9 @@ fn hide_island(app: AppHandle) -> Result<(), String> {
 
 #[tauri::command]
 fn show_pet(app: AppHandle) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    macos_windows::pet_visibility(&app, true);
+    #[cfg(not(target_os = "macos"))]
     if let Some(window) = app.get_webview_window("pet") {
         window.show().map_err(|error| error.to_string())?;
     }
@@ -394,6 +603,9 @@ fn show_pet(app: AppHandle) -> Result<(), String> {
 
 #[tauri::command]
 fn hide_pet(app: AppHandle) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    macos_windows::pet_visibility(&app, false);
+    #[cfg(not(target_os = "macos"))]
     if let Some(window) = app.get_webview_window("pet") {
         window.hide().map_err(|error| error.to_string())?;
     }
@@ -402,7 +614,18 @@ fn hide_pet(app: AppHandle) -> Result<(), String> {
 
 #[tauri::command]
 fn start_pet_drag(window: tauri::WebviewWindow) -> Result<(), String> {
-    window.start_dragging().map_err(|error| error.to_string())
+    if window.label() != "pet" {
+        return Err("只能拖动桌宠窗口".into());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos_windows::start_pet_drag(window.app_handle());
+        Ok(())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        window.start_dragging().map_err(|error| error.to_string())
+    }
 }
 
 #[tauri::command]
@@ -421,14 +644,15 @@ fn save_pet_position(
 }
 
 #[tauri::command]
-fn list_pets(state: State<'_, Arc<AppState>>) -> Vec<pets::PetPack> {
-    let _ = &state;
-    pets::list_pets(&settings::host_home())
+async fn list_pets() -> Result<Vec<pets::PetPack>, String> {
+    tauri::async_runtime::spawn_blocking(pets::list_pets)
+        .await
+        .map_err(|_| "读取宠物列表失败".to_string())
 }
 
 #[tauri::command]
 async fn get_pet_image(pet_id: String) -> Result<pets::PetImage, String> {
-    tauri::async_runtime::spawn_blocking(move || pets::image_for(&settings::host_home(), &pet_id))
+    tauri::async_runtime::spawn_blocking(move || pets::image_for(&pet_id))
         .await
         .map_err(|_| "读取宠物图集失败".to_string())?
         .ok_or_else(|| "找不到这个宠物包，或贴图无法读取".to_string())
@@ -436,14 +660,8 @@ async fn get_pet_image(pet_id: String) -> Result<pets::PetImage, String> {
 
 #[tauri::command]
 fn open_pets_dir() -> Result<(), String> {
-    let dir = pets::codex_pets_dir(&settings::host_home());
-    let target = if dir.is_dir() {
-        dir
-    } else if dir.parent().is_some_and(|parent| parent.is_dir()) {
-        dir.parent().unwrap().to_path_buf()
-    } else {
-        settings::host_home()
-    };
+    let target = pets::pets_dir();
+    fs::create_dir_all(&target).map_err(|error| format!("无法创建宠物目录：{error}"))?;
     #[cfg(target_os = "macos")]
     let result = std::process::Command::new("open").arg(&target).status();
     #[cfg(target_os = "windows")]
@@ -454,13 +672,26 @@ fn open_pets_dir() -> Result<(), String> {
 }
 
 #[tauri::command]
-fn list_hosts() -> Vec<hosts::HostView> {
-    hosts::list()
+async fn list_hosts(state: State<'_, Arc<AppState>>) -> Result<Vec<hosts::HostView>, String> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || hosts::list(&state))
+        .await
+        .map_err(|_| "宿主检测失败".to_string())
 }
 
 #[tauri::command]
-fn set_host_enabled(host_id: String, enabled: bool) -> Result<hosts::HostView, String> {
-    hosts::set_enabled(&host_id, enabled)
+async fn set_host_enabled(
+    state: State<'_, Arc<AppState>>,
+    host_id: String,
+    enabled: bool,
+    interactive: Option<bool>,
+) -> Result<hosts::HostView, String> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        hosts::set_enabled(&state, &host_id, enabled, interactive.unwrap_or(false))
+    })
+    .await
+    .map_err(|_| "宿主配置写入失败".to_string())?
 }
 
 #[tauri::command]
@@ -473,12 +704,43 @@ fn emit_demo(state: State<'_, Arc<AppState>>, kind: String) -> Result<(), String
     run_demo(&state, &kind)
 }
 
+fn spawn_companion_reconnect(state: Arc<AppState>) {
+    tauri::async_runtime::spawn(async move {
+        loop {
+            tokio::time::sleep(Duration::from_secs(4)).await;
+            let binding = state.device_trust.binding().filter(|entry| !entry.paused);
+            let inactive = matches!(
+                state.device_link.view().state,
+                devices::DeviceLinkState::Disconnected | devices::DeviceLinkState::Error
+            );
+            let Some(binding) = binding.filter(|_| inactive) else {
+                state.device_discovery.stop_automatic().await;
+                continue;
+            };
+            if !state.device_discovery.view().scanning {
+                let _ = state.device_discovery.start_automatic().await;
+            }
+            if let Some(target) = state
+                .device_discovery
+                .take_automatic_target(&binding.device_id)
+                .await
+            {
+                let _ = state
+                    .device_link
+                    .reconnect(state.clone(), target, binding.pin)
+                    .await;
+            }
+        }
+    });
+}
+
 fn spawn_ticker(app: AppHandle, state: Arc<AppState>) {
     tauri::async_runtime::spawn(async move {
         let mut last_signature = (0u64, String::new(), Option::<String>::None);
         loop {
             tokio::time::sleep(Duration::from_millis(600)).await;
-            let capture = state.window_snapshots.capture(&state.core, true);
+            let capture = state.capture(true);
+            state.sync_device(&capture);
             let snapshot = &capture.snapshot;
             let signature = (
                 snapshot.revision,
@@ -487,6 +749,8 @@ fn spawn_ticker(app: AppHandle, state: Arc<AppState>) {
             );
             if signature != last_signature {
                 last_signature = signature;
+                #[cfg(target_os = "macos")]
+                macos_windows::observe(&app, capture.capture_sequence, &capture.island_status);
                 let _ = app.emit("islet://snapshot", capture);
             }
         }
@@ -497,6 +761,13 @@ fn spawn_ticker(app: AppHandle, state: Arc<AppState>) {
 pub fn run() {
     tauri::Builder::default()
         .on_window_event(|window, event| {
+            #[cfg(target_os = "macos")]
+            if let ("island", tauri::WindowEvent::CloseRequested { api, .. }) =
+                (window.label(), event)
+            {
+                api.prevent_close();
+                macos_windows::hide(window.app_handle());
+            }
             if window.label() == "settings" {
                 if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                     if window.hide().is_ok() {
@@ -526,16 +797,25 @@ pub fn run() {
             let state = Arc::new(AppState {
                 core: Mutex::new(CoreState::new()),
                 window_snapshots: state::WindowSnapshots::default(),
+                devices: Mutex::new(devices::DeviceManager::default()),
+                device_discovery: devices::DeviceDiscovery::default(),
+                device_link: devices::DeviceLink::default(),
+                device_trust: Default::default(),
                 settings: store,
                 runtime,
                 app: Some(app.handle().clone()),
                 pending_replies: state::PendingReplies::default(),
+                host_activity: Mutex::default(),
+                demo_prompt: Mutex::default(),
+                board_handoff: Mutex::default(),
             });
             app.manage(state.clone());
+            devices::render::install(app.handle());
 
             if let Some(window) = app.get_webview_window("island") {
                 let _ = window.set_visible_on_all_workspaces(true);
                 let _ = window.set_always_on_top(true);
+                #[cfg(not(target_os = "macos"))]
                 let _ = position_island(
                     &window,
                     ISLAND_COLLAPSED.0,
@@ -546,8 +826,11 @@ pub fn run() {
             if let Some(window) = app.get_webview_window("pet") {
                 let _ = window.set_visible_on_all_workspaces(true);
                 let _ = window.set_always_on_top(true);
+                #[cfg(not(target_os = "macos"))]
                 let _ = position_pet(&window, &initial_settings);
             }
+            #[cfg(target_os = "macos")]
+            macos_windows::setup(app.handle());
             apply_visibility(app.handle(), &initial_settings);
 
             let app_handle = app.handle().clone();
@@ -557,17 +840,35 @@ pub fn run() {
                     eprintln!("[islet-pet] ingress stopped: {error}");
                 }
             });
+            spawn_companion_reconnect(state.clone());
             spawn_ticker(app_handle, state);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             get_runtime_info,
             get_snapshot,
+            get_device_discovery,
+            start_device_discovery,
+            stop_device_discovery,
+            clear_device_discovery,
+            select_discovered_device,
+            get_device_link,
+            connect_selected_device,
+            companion_trust,
+            confirm_companion,
+            forget_companion,
+            disconnect_device,
             mark_read,
             answer_prompt,
+            task_source::open_prompt_source,
+            devices::render::board_render_result,
             answer_interaction,
             get_settings,
             save_settings,
+            get_island_displays,
+            get_island_presentation,
+            take_board_handoff,
+            save_island_display,
             set_island_size,
             open_settings,
             show_island,
@@ -580,6 +881,7 @@ pub fn run() {
             get_pet_image,
             open_pets_dir,
             list_hosts,
+            hosts::codex_probe::check_codex_cli,
             set_host_enabled,
             get_hook_command,
             emit_demo,
@@ -588,11 +890,7 @@ pub fn run() {
         .expect("error while building Islet Pet")
         .run(|_app, _event| {
             #[cfg(target_os = "macos")]
-            if let tauri::RunEvent::Reopen {
-                has_visible_windows: false,
-                ..
-            } = _event
-            {
+            if let tauri::RunEvent::Reopen { .. } = _event {
                 let _ = show_settings(_app);
             }
         });

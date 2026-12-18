@@ -4,7 +4,9 @@
 //! temporary home directories. This crate never talks to a real host process and
 //! never modifies entries that do not carry the `islet-pet` marker.
 
+mod preflight;
 use islet_core::HostId;
+pub use preflight::{preflight, Preflight};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::fmt;
@@ -16,6 +18,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Marker embedded in every command string written by this crate.
 pub const ISLET_MARKER: &str = "islet-pet";
+const INTERACTION_FLAG: &str = " --interact";
+
+pub fn supports_interactive_hook(id: HostId) -> bool {
+    !matches!(id, HostId::Generic | HostId::Dsh)
+}
 
 const EVENT_SESSION_START: &str = "SessionStart";
 const EVENT_SESSION_END: &str = "SessionEnd";
@@ -49,12 +56,35 @@ const CODEX_EVENTS: &[&str] = &[
 
 const WORKBUDDY_EVENTS: &[&str] = &[
     EVENT_SESSION_START,
+    EVENT_PERMISSION_REQUEST,
     EVENT_SESSION_END,
     EVENT_PRE_TOOL_USE,
     EVENT_POST_TOOL_USE,
     EVENT_USER_PROMPT_SUBMIT,
     EVENT_STOP,
     EVENT_PRE_COMPACT,
+];
+
+const CODEBUDDY_EVENTS: &[&str] = &[
+    EVENT_SESSION_START,
+    EVENT_SESSION_END,
+    EVENT_PRE_TOOL_USE,
+    EVENT_PERMISSION_REQUEST,
+    EVENT_POST_TOOL_USE,
+    EVENT_USER_PROMPT_SUBMIT,
+    EVENT_STOP,
+    EVENT_PRE_COMPACT,
+    "Notification",
+];
+
+const GEMINI_EVENTS: &[&str] = &[
+    EVENT_SESSION_START,
+    EVENT_SESSION_END,
+    "BeforeAgent",
+    "AfterAgent",
+    "BeforeTool",
+    "AfterTool",
+    "Notification",
 ];
 
 const ANTIGRAVITY_EVENTS: &[&str] = &[
@@ -75,6 +105,7 @@ pub struct HostDescriptor {
     pub config_path: Option<String>,
     pub status: String,
     pub note: Option<String>,
+    pub interactive: bool,
 }
 
 /// Errors returned by hook installation and removal.
@@ -216,7 +247,7 @@ const HOST_SPECS: &[HostSpec] = &[
         surfaces: &["cli"],
         config_relative: Some(".codebuddy/settings.json"),
         kind: ConfigKind::CommonHooks,
-        events: WORKBUDDY_EVENTS,
+        events: CODEBUDDY_EVENTS,
     },
     HostSpec {
         id: HostId::Antigravity,
@@ -225,6 +256,14 @@ const HOST_SPECS: &[HostSpec] = &[
         config_relative: Some(".gemini/config/hooks.json"),
         kind: ConfigKind::Antigravity,
         events: ANTIGRAVITY_EVENTS,
+    },
+    HostSpec {
+        id: HostId::Gemini,
+        name: "Gemini CLI",
+        surfaces: &["cli"],
+        config_relative: Some(".gemini/settings.json"),
+        kind: ConfigKind::CommonHooks,
+        events: GEMINI_EVENTS,
     },
     HostSpec {
         id: HostId::Dsh,
@@ -260,12 +299,29 @@ pub fn set_enabled<H: HostKey>(
     shim_command: &str,
     backup_root: &Path,
 ) -> Result<HostDescriptor, HostError> {
+    set_mode(home, id, enabled, false, shim_command, backup_root)
+}
+
+pub fn set_mode<H: HostKey>(
+    home: &Path,
+    id: H,
+    enabled: bool,
+    interactive: bool,
+    shim_command: &str,
+    backup_root: &Path,
+) -> Result<HostDescriptor, HostError> {
     let host_id = id
         .into_host_id()
         .ok_or_else(|| HostError::UnknownHost("unknown".to_string()))?;
     let spec =
         spec_for(host_id).ok_or_else(|| HostError::UnknownHost(host_id.as_str().to_string()))?;
 
+    if interactive && (!enabled || !supports_interactive_hook(host_id)) {
+        return Err(HostError::Unsupported {
+            host: host_id.as_str().to_string(),
+            message: "该宿主未提供可用的交互 Hook".to_string(),
+        });
+    }
     if spec.kind == ConfigKind::DshReadOnly {
         return Err(HostError::Unsupported {
             host: spec.id.as_str().to_string(),
@@ -295,18 +351,44 @@ pub fn set_enabled<H: HostKey>(
             message: "host has no writable JSON configuration".to_string(),
         })?;
 
+    if config_path.is_symlink() {
+        return Err(HostError::InvalidArgument(
+            "配置文件是符号链接，请手动管理".into(),
+        ));
+    }
     let existing = read_json_if_exists(&config_path)?;
     if !enabled && existing.is_none() {
         return Ok(descriptor_for(home, spec));
     }
 
+    if enabled
+        && interactive
+        && preflight::hooks_disabled(home, host_id, existing.as_ref().unwrap_or(&Value::Null))
+            != Some(false)
+    {
+        return Err(HostError::InvalidArgument(
+            "请先在宿主中确认 Hook 已启用并重新检测".into(),
+        ));
+    }
     let original = existing.clone();
     let mut candidate = existing.unwrap_or_else(|| Value::Object(Map::new()));
-    let command = hook_command(shim_command, spec.id);
+    let command = hook_command(shim_command, spec.id, false);
+    let interactive_command = interactive.then(|| hook_command(shim_command, spec.id, true));
 
     match spec.kind {
-        ConfigKind::CommonHooks => merge_common_config(&mut candidate, spec, enabled, &command)?,
-        ConfigKind::Antigravity => merge_antigravity_config(&mut candidate, enabled, &command)?,
+        ConfigKind::CommonHooks => merge_common_config(
+            &mut candidate,
+            spec,
+            enabled,
+            &command,
+            interactive_command.as_deref(),
+        )?,
+        ConfigKind::Antigravity => merge_antigravity_config(
+            &mut candidate,
+            enabled,
+            &command,
+            interactive_command.as_deref(),
+        )?,
         ConfigKind::DshReadOnly => unreachable!(),
     }
 
@@ -354,6 +436,7 @@ fn parse_host_id(value: &str) -> Option<HostId> {
         "workbuddy" => Some(HostId::Workbuddy),
         "workbuddy_cli" | "workbuddy-cli" | "workbuddyCodeCli" => Some(HostId::WorkbuddyCli),
         "antigravity" => Some(HostId::Antigravity),
+        "gemini" => Some(HostId::Gemini),
         "dsh" => Some(HostId::Dsh),
         "generic" => Some(HostId::Generic),
         _ => None,
@@ -378,12 +461,13 @@ fn descriptor_for(home: &Path, spec: &HostSpec) -> HostDescriptor {
             config_path: config_path.map(path_to_string),
             status: "not_installed".to_string(),
             note: None,
+            interactive: false,
         };
     }
 
     let (installed, status, note) = match spec.kind {
         ConfigKind::DshReadOnly => {
-            let installed = dsh_bridge_installed(home);
+            let installed = config_path.as_deref().is_some_and(dsh_bridge_installed);
             (
                 installed,
                 if installed {
@@ -410,6 +494,7 @@ fn descriptor_for(home: &Path, spec: &HostSpec) -> HostDescriptor {
                     config_path: None,
                     status: "not_connected".to_string(),
                     note: None,
+                    interactive: false,
                 };
             };
 
@@ -418,7 +503,7 @@ fn descriptor_for(home: &Path, spec: &HostSpec) -> HostDescriptor {
                     Ok(installed) => {
                         let mut note = installed_note(spec.id, installed);
                         if !installed && spec.id == HostId::Antigravity {
-                            note = Some("仅观测，不接管权限审批".to_string());
+                            note = Some("可选工具调用前逐次确认".to_string());
                         }
                         (
                             installed,
@@ -435,7 +520,7 @@ fn descriptor_for(home: &Path, spec: &HostSpec) -> HostDescriptor {
                 },
                 Ok(None) => {
                     let note = if spec.id == HostId::Antigravity {
-                        Some("仅观测，不接管权限审批".to_string())
+                        Some("可选工具调用前逐次确认".to_string())
                     } else {
                         None
                     };
@@ -452,9 +537,14 @@ fn descriptor_for(home: &Path, spec: &HostSpec) -> HostDescriptor {
         surfaces: spec.surfaces.iter().map(|s| (*s).to_string()).collect(),
         detected: true,
         installed,
-        config_path: config_path.map(path_to_string),
+        config_path: config_path.clone().map(path_to_string),
         status,
         note,
+        interactive: installed
+            && config_path
+                .as_deref()
+                .and_then(|path| read_json_if_exists(path).ok().flatten())
+                .is_some_and(|doc| has_interactive_entries(spec.id, &doc)),
     }
 }
 
@@ -480,6 +570,15 @@ fn host_detected(home: &Path, host: HostId) -> bool {
         ]
         .iter()
         .any(|relative| home.join(relative).exists()),
+        HostId::Gemini => [
+            ".gemini/settings.json",
+            ".gemini/google_accounts.json",
+            ".gemini/oauth_creds.json",
+            ".gemini/installation_id",
+            ".gemini/projects.json",
+        ]
+        .iter()
+        .any(|relative| home.join(relative).is_file()),
         HostId::Dsh => home.join(".dsh").exists(),
         HostId::Generic => false,
     }
@@ -504,41 +603,35 @@ fn dsh_preferred_profile_manifest(home: &Path) -> Option<PathBuf> {
         .collect();
     names.sort();
 
-    let selected = names
-        .iter()
-        .find(|name| name.as_str() == "desktop")
-        .or_else(|| names.first())?;
-    Some(profiles.join(selected).join("package.json"))
+    names.sort_by_key(|name| name != "desktop");
+    let mut paths = names
+        .into_iter()
+        .map(|name| profiles.join(name).join("package.json"));
+    let first = paths.next()?;
+    if dsh_bridge_installed(&first) {
+        return Some(first);
+    }
+    Some(
+        paths
+            .find(|path| dsh_bridge_installed(path))
+            .unwrap_or(first),
+    )
 }
 
-fn dsh_bridge_installed(home: &Path) -> bool {
-    let profiles = home.join(".dsh/profiles");
-    let Ok(entries) = fs::read_dir(profiles) else {
+fn dsh_bridge_installed(manifest: &Path) -> bool {
+    let Ok(Some(config)) = read_json_if_exists(manifest) else {
         return false;
     };
-
-    for entry in entries.flatten() {
-        let manifest = entry.path().join("package.json");
-        let Ok(bytes) = fs::read(&manifest) else {
-            continue;
-        };
-        let Ok(value) = serde_json::from_slice::<Value>(&bytes) else {
-            continue;
-        };
-        if value_contains_string(&value, "dsh-islet-pet-bridge") {
-            return true;
-        }
-    }
-    false
-}
-
-fn value_contains_string(value: &Value, needle: &str) -> bool {
-    match value {
-        Value::String(text) => text.contains(needle),
-        Value::Array(items) => items.iter().any(|item| value_contains_string(item, needle)),
-        Value::Object(map) => map.values().any(|item| value_contains_string(item, needle)),
-        _ => false,
-    }
+    const BRIDGE: &str = "dsh-islet-pet-bridge";
+    config
+        .pointer("/dsh/profile/bundles")
+        .and_then(Value::as_array)
+        .is_some_and(|items| {
+            items
+                .iter()
+                .any(|item| item == BRIDGE || item["name"] == BRIDGE)
+        })
+        || config["dependencies"].get(BRIDGE).is_some()
 }
 
 fn path_to_string(path: PathBuf) -> String {
@@ -612,6 +705,63 @@ fn marked_host(command: &str) -> Option<&str> {
         .then_some(host)
 }
 
+fn interactive_events(host: HostId) -> &'static [&'static str] {
+    match host {
+        HostId::ClaudeCode | HostId::Workbuddy | HostId::WorkbuddyCli => {
+            &[EVENT_PERMISSION_REQUEST, EVENT_PRE_TOOL_USE]
+        }
+        HostId::Codex => &[EVENT_PERMISSION_REQUEST],
+        HostId::Gemini => &["BeforeTool"],
+        HostId::Antigravity => &[EVENT_PRE_TOOL_USE],
+        _ => &[],
+    }
+}
+
+pub fn interactive_configured(home: &Path, host: HostId) -> bool {
+    if !supports_interactive_hook(host) {
+        return false;
+    }
+    let Some(document) =
+        host_config_path(home, host).and_then(|path| read_json_if_exists(&path).ok().flatten())
+    else {
+        return false;
+    };
+    !preflight::hooks_disabled(home, host, &document).unwrap_or(true)
+        && has_interactive_entries(host, &document)
+}
+
+fn has_interactive_entries(host: HostId, document: &Value) -> bool {
+    if !supports_interactive_hook(host) {
+        return false;
+    }
+    let hooks = if host == HostId::Antigravity {
+        if !is_owned_antigravity_group(&document[ISLET_MARKER]) {
+            return false;
+        }
+        &document[ISLET_MARKER]
+    } else {
+        &document["hooks"]
+    };
+    interactive_events(host).iter().all(|event| {
+        hooks[*event].as_array().is_some_and(|groups| {
+            groups
+                .iter()
+                .filter_map(|group| group["hooks"].as_array())
+                .flatten()
+                .any(|entry| {
+                    let Some(command) = entry["command"].as_str() else {
+                        return false;
+                    };
+                    entry["type"] == "command"
+                        && marked_host(command) == Some(host.as_str())
+                        && command
+                            .rsplit_once(" --host ")
+                            .is_some_and(|(prefix, _)| prefix.ends_with(INTERACTION_FLAG))
+                })
+        })
+    })
+}
+
 fn is_marked_command_object(value: &Value) -> bool {
     value
         .as_object()
@@ -627,9 +777,10 @@ fn is_empty_hook_group(value: &Value) -> bool {
         .is_some_and(Vec::is_empty)
 }
 
-fn hook_command(shim_command: &str, host: HostId) -> String {
+fn hook_command(shim_command: &str, host: HostId, interactive: bool) -> String {
+    let flag = if interactive { INTERACTION_FLAG } else { "" };
     format!(
-        "{} --host {} --{}",
+        "{}{flag} --host {} --{}",
         shim_command.trim(),
         host.as_str(),
         ISLET_MARKER
@@ -678,12 +829,29 @@ fn antigravity_document(command: &str) -> Value {
     Value::Object(document)
 }
 
+fn antigravity_group(command: &str, interactive: Option<&str>) -> Value {
+    let mut group = antigravity_document(command);
+    if let Some(interactive) = interactive {
+        group[EVENT_PRE_TOOL_USE] = serde_json::json!([{"matcher":".*", "hooks":[{
+            "type":"command", "command":interactive, "timeout":65
+        }]}]);
+    }
+    group
+}
+
 fn is_owned_antigravity_group(value: &Value) -> bool {
     value[EVENT_SESSION_START][0]["command"]
         .as_str()
         .is_some_and(|command| {
             marked_host(command) == Some(HostId::Antigravity.as_str())
-                && *value == antigravity_document(command)
+                && (*value == antigravity_document(command)
+                    || command.rsplit_once(" --host ").is_some_and(|(shim, _)| {
+                        *value
+                            == antigravity_group(
+                                command,
+                                Some(&hook_command(shim, HostId::Antigravity, true)),
+                            )
+                    }))
         })
 }
 
@@ -692,6 +860,7 @@ fn merge_common_config(
     spec: &HostSpec,
     enabled: bool,
     command: &str,
+    interactive_command: Option<&str>,
 ) -> Result<(), HostError> {
     let root = document
         .as_object_mut()
@@ -722,14 +891,38 @@ fn merge_common_config(
             }
         }
 
+        // Preserve positions: some hosts index trust by group and handler number.
+        let positions: Vec<_> = spec
+            .events
+            .iter()
+            .map(|event| {
+                hooks
+                    .get(*event)?
+                    .as_array()?
+                    .iter()
+                    .position(contains_marked_command)
+            })
+            .collect();
         prune_hook_map(hooks);
-        for event in spec.events {
+        for (event, position) in spec.events.iter().zip(positions) {
             let items = hooks
                 .entry((*event).to_string())
                 .or_insert_with(|| Value::Array(Vec::new()))
                 .as_array_mut()
                 .expect("event value was validated as an array");
-            items.push(common_hook_group(command));
+            let interactive_event = interactive_events(spec.id).contains(event);
+            let group = if let Some(command) = interactive_command.filter(|_| interactive_event) {
+                let mut group = common_hook_group(command);
+                group["hooks"][0]["timeout"] = Value::from(if spec.id == HostId::Gemini {
+                    65_000
+                } else {
+                    65
+                });
+                group
+            } else {
+                common_hook_group(command)
+            };
+            items.insert(position.unwrap_or(items.len()).min(items.len()), group);
         }
     } else if let Some(hooks_value) = root.get_mut("hooks") {
         let hooks = hooks_value
@@ -748,6 +941,7 @@ fn merge_antigravity_config(
     document: &mut Value,
     enabled: bool,
     command: &str,
+    interactive_command: Option<&str>,
 ) -> Result<(), HostError> {
     let root = document
         .as_object_mut()
@@ -766,7 +960,10 @@ fn merge_antigravity_config(
         });
     }
     if enabled {
-        root.insert(ISLET_MARKER.to_string(), antigravity_document(command));
+        root.insert(
+            ISLET_MARKER.to_string(),
+            antigravity_group(command, interactive_command),
+        );
     } else {
         root.remove(ISLET_MARKER);
     }
@@ -981,6 +1178,7 @@ mod tests {
                 "workbuddy",
                 "workbuddy_cli",
                 "antigravity",
+                "gemini",
                 "dsh"
             ]
         );
@@ -1004,6 +1202,10 @@ mod tests {
             fs::create_dir_all(temp.path().join(relative)).unwrap();
         }
 
+        write_json(
+            &temp.path().join(".gemini/settings.json"),
+            &serde_json::json!({}),
+        );
         let descriptors = detect_all(temp.path(), "islet-hook");
         assert!(descriptors.iter().all(|d| d.detected));
         let antigravity = descriptors.iter().find(|d| d.id == "antigravity").unwrap();
@@ -1159,7 +1361,7 @@ mod tests {
         assert!(descriptor.note.as_deref().unwrap().contains("确认"));
         let config = temp.path().join(".codebuddy/settings.json");
         let value = read_json(&config);
-        for event in WORKBUDDY_EVENTS {
+        for event in CODEBUDDY_EVENTS {
             assert!(value["hooks"][*event].is_array());
         }
         // There was no original file to back up.

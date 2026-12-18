@@ -1,12 +1,34 @@
 //! Persistent preferences, stored at `~/.islet-pet/settings.json`.
 
+use crate::display::IslandDisplaySettings;
+use islet_core::HostId;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const ISLAND_ICON_HOSTS: [HostId; 8] = [
+    HostId::ClaudeCode,
+    HostId::Codex,
+    HostId::Workbuddy,
+    HostId::WorkbuddyCli,
+    HostId::Antigravity,
+    HostId::Gemini,
+    HostId::Dsh,
+    HostId::Generic,
+];
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum IslandMotion {
+    #[default]
+    Spring,
+    Reduced,
+    Off,
+}
 
 /// Root data directory. `ISLET_PET_HOME` exists for tests and portable runs.
 pub fn data_dir() -> PathBuf {
@@ -20,13 +42,16 @@ pub fn data_dir() -> PathBuf {
         .join(".islet-pet")
 }
 
+pub(crate) fn env_path(key: &str) -> Option<PathBuf> {
+    std::env::var_os(key)
+        .filter(|value| !value.to_string_lossy().trim().is_empty())
+        .map(PathBuf::from)
+}
+
 pub fn host_home() -> PathBuf {
-    if let Ok(value) = std::env::var("ISLET_PET_HOSTS_HOME") {
-        if !value.trim().is_empty() {
-            return PathBuf::from(value);
-        }
-    }
-    dirs::home_dir().unwrap_or_else(|| PathBuf::from("."))
+    env_path("ISLET_PET_HOSTS_HOME")
+        .or_else(dirs::home_dir)
+        .unwrap_or_else(|| PathBuf::from("."))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -39,9 +64,18 @@ pub struct Settings {
     pub reduced_motion: bool,
     pub sound_enabled: bool,
     pub island_top_offset: f64,
+    pub island_idle_hidden: bool,
+    pub island_motion: Option<IslandMotion>,
+    pub island_follow_system_motion: bool,
+    pub island_disable_motion_on_low_power: bool,
+    pub island_show_agent_icons: bool,
+    pub island_icon_hosts: Vec<HostId>,
+    pub island_rotation_seconds: u8,
+    pub island_displays: BTreeMap<String, IslandDisplaySettings>,
     pub pet_x: Option<f64>,
     pub pet_y: Option<f64>,
     pub ingress_port: u16,
+    pub codex_app_server_interactions: bool,
 }
 
 impl Default for Settings {
@@ -49,27 +83,57 @@ impl Default for Settings {
         Self {
             island_enabled: true,
             pet_enabled: true,
-            pet_id: "nori".to_string(),
+            pet_id: crate::pets::BUILTIN_ID.into(),
             pet_scale: 1.0,
             reduced_motion: false,
             sound_enabled: false,
             island_top_offset: 8.0,
+            island_idle_hidden: false,
+            island_motion: None,
+            island_follow_system_motion: true,
+            island_disable_motion_on_low_power: true,
+            island_show_agent_icons: true,
+            island_icon_hosts: ISLAND_ICON_HOSTS.to_vec(),
+            island_rotation_seconds: 5,
+            island_displays: BTreeMap::new(),
             pet_x: None,
             pet_y: None,
             ingress_port: 47321,
+            codex_app_server_interactions: false,
         }
     }
 }
 
 impl Settings {
+    pub fn effective_island_motion(&self, system_reduced: bool, low_power: bool) -> IslandMotion {
+        let selected = self.island_motion.unwrap_or_default();
+        if selected == IslandMotion::Off || (low_power && self.island_disable_motion_on_low_power) {
+            IslandMotion::Off
+        } else if selected == IslandMotion::Reduced
+            || (system_reduced && self.island_follow_system_motion)
+        {
+            IslandMotion::Reduced
+        } else {
+            IslandMotion::Spring
+        }
+    }
+
     pub fn sanitize(mut self) -> Self {
         self.pet_scale = self.pet_scale.clamp(0.6, 1.6);
         self.island_top_offset = self.island_top_offset.clamp(0.0, 240.0);
+        self.island_rotation_seconds = self.island_rotation_seconds.clamp(2, 30);
+        self.island_icon_hosts = ISLAND_ICON_HOSTS
+            .into_iter()
+            .filter(|host| self.island_icon_hosts.contains(host))
+            .collect();
+        for display in self.island_displays.values_mut() {
+            display.sanitize();
+        }
         if self.ingress_port < 1024 {
             self.ingress_port = 47321;
         }
-        if self.pet_id.trim().is_empty() {
-            self.pet_id = "nori".to_string();
+        if self.pet_id.trim().is_empty() || self.pet_id == crate::pets::LEGACY_BUILTIN_ID {
+            self.pet_id = crate::pets::BUILTIN_ID.into();
         }
         self
     }
@@ -85,7 +149,15 @@ pub struct SettingsPatch {
     pub reduced_motion: Option<bool>,
     pub sound_enabled: Option<bool>,
     pub island_top_offset: Option<f64>,
+    pub island_idle_hidden: Option<bool>,
+    pub island_motion: Option<IslandMotion>,
+    pub island_follow_system_motion: Option<bool>,
+    pub island_disable_motion_on_low_power: Option<bool>,
+    pub island_show_agent_icons: Option<bool>,
+    pub island_icon_hosts: Option<Vec<HostId>>,
+    pub island_rotation_seconds: Option<u8>,
     pub ingress_port: Option<u16>,
+    pub codex_app_server_interactions: Option<bool>,
 }
 
 impl SettingsPatch {
@@ -105,8 +177,18 @@ impl SettingsPatch {
             reduced_motion,
             sound_enabled,
             island_top_offset,
+            island_idle_hidden,
+            island_follow_system_motion,
+            island_disable_motion_on_low_power,
+            island_show_agent_icons,
+            island_icon_hosts,
+            island_rotation_seconds,
             ingress_port,
+            codex_app_server_interactions,
         );
+        if let Some(motion) = self.island_motion {
+            current.island_motion = Some(motion);
+        }
     }
 }
 
@@ -126,11 +208,18 @@ pub struct SettingsStore {
 impl SettingsStore {
     pub fn load(dir: &Path) -> Self {
         let path = dir.join("settings.json");
-        let settings = fs::read(&path)
+        let mut settings = fs::read(&path)
             .ok()
             .and_then(|bytes| serde_json::from_slice::<Settings>(&bytes).ok())
             .unwrap_or_default()
             .sanitize();
+        settings
+            .island_motion
+            .get_or_insert(if settings.reduced_motion {
+                IslandMotion::Reduced
+            } else {
+                IslandMotion::Spring
+            });
         Self {
             path,
             inner: Mutex::new(SettingsView {
@@ -146,6 +235,25 @@ impl SettingsStore {
 
     pub fn patch(&self, patch: SettingsPatch) -> io::Result<SettingsView> {
         self.update(|current| patch.apply(current))
+    }
+
+    pub fn save_display(
+        &self,
+        id: String,
+        patch: IslandDisplaySettings,
+        reset_geometry: bool,
+    ) -> io::Result<SettingsView> {
+        self.update(|current| {
+            let display = current.island_displays.entry(id).or_default();
+            if reset_geometry {
+                *display = IslandDisplaySettings {
+                    visible: display.visible,
+                    expand_mode: display.expand_mode,
+                    ..Default::default()
+                };
+            }
+            display.patch(patch);
+        })
     }
 
     pub fn save_pet_position(&self, x: f64, y: f64) -> io::Result<SettingsView> {
@@ -194,6 +302,46 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn legacy_reduced_motion_sets_the_initial_island_preference() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings_path = dir.path().join("settings.json");
+        for (legacy, initial) in [(true, IslandMotion::Reduced), (false, IslandMotion::Spring)] {
+            fs::write(&settings_path, json!({"reducedMotion": legacy}).to_string()).unwrap();
+            let store = SettingsStore::load(dir.path());
+            let prefs = store.get().settings;
+            assert_eq!(prefs.island_motion, Some(initial));
+            assert!(prefs.island_follow_system_motion && prefs.island_disable_motion_on_low_power);
+            store
+                .patch(serde_json::from_value(json!({"islandMotion": "off"})).unwrap())
+                .unwrap();
+            let prefs = SettingsStore::load(dir.path()).get().settings;
+            assert_eq!(prefs.island_motion, Some(IslandMotion::Off));
+            assert_eq!(prefs.reduced_motion, legacy);
+        }
+    }
+
+    #[test]
+    fn effective_motion_preserves_the_selection_across_system_state_changes() {
+        use IslandMotion::{Off, Reduced, Spring};
+        let mut prefs = Settings::default();
+        assert_eq!(prefs.effective_island_motion(false, false), Spring);
+        assert_eq!(prefs.effective_island_motion(true, false), Reduced);
+        assert_eq!(prefs.effective_island_motion(true, true), Off);
+        assert_eq!(prefs.effective_island_motion(false, false), Spring);
+
+        prefs.island_follow_system_motion = false;
+        assert_eq!(prefs.effective_island_motion(true, false), Spring);
+        assert_eq!(prefs.effective_island_motion(true, true), Off);
+        prefs.island_disable_motion_on_low_power = false;
+        assert_eq!(prefs.effective_island_motion(true, true), Spring);
+
+        prefs.island_motion = Some(Reduced);
+        assert_eq!(prefs.effective_island_motion(false, true), Reduced);
+        prefs.island_motion = Some(Off);
+        assert_eq!(prefs.effective_island_motion(false, false), Off);
+    }
+
+    #[test]
     fn partial_updates_keep_other_preferences_and_drag_coordinates() {
         let dir = tempfile::tempdir().unwrap();
         let store = SettingsStore::load(dir.path());
@@ -219,6 +367,91 @@ mod tests {
         let disk: serde_json::Value =
             serde_json::from_slice(&fs::read(&store.path).unwrap()).unwrap();
         assert!(disk.get("revision").is_none());
+    }
+
+    #[test]
+    fn display_updates_and_geometry_reset_keep_per_screen_choices() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SettingsStore::load(dir.path());
+        let patch = |value| serde_json::from_value(value).unwrap();
+        store
+            .save_display(
+                "internal".into(),
+                patch(json!({"expandMode": "click", "wing": 80})),
+                false,
+            )
+            .unwrap();
+        store
+            .save_display(
+                "external".into(),
+                patch(json!({"visible": false, "width": 220})),
+                false,
+            )
+            .unwrap();
+        store
+            .save_display("internal".into(), patch(json!({"offset": 300})), false)
+            .unwrap();
+        let before = store.get();
+        assert_eq!(before.settings.island_displays["internal"].wing, Some(80.));
+        assert_eq!(
+            before.settings.island_displays["internal"].offset,
+            Some(160.)
+        );
+        store
+            .save_display("internal".into(), Default::default(), true)
+            .unwrap();
+        let reloaded = SettingsStore::load(dir.path()).get();
+        let displays = reloaded.settings.island_displays;
+        assert_eq!(
+            displays["internal"].expand_mode,
+            Some(crate::display::IslandExpandMode::Click)
+        );
+        assert_eq!(displays["internal"].wing, None);
+        assert_eq!(displays["internal"].offset, None);
+        assert_eq!(displays["external"].visible, Some(false));
+        assert_eq!(displays["external"].width, Some(220.));
+    }
+
+    #[test]
+    fn legacy_auto_expand_is_ignored_without_losing_preferences() {
+        use crate::display::IslandExpandMode;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        fs::write(
+            &path,
+            json!({
+                "islandIdleHidden": true,
+                "islandDisplays": {
+                    "internal": { "autoExpand": true, "width": 195 },
+                    "external": { "autoExpand": false, "visible": false }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let store = SettingsStore::load(dir.path());
+        let current = store.get().settings;
+        assert!(current.island_idle_hidden);
+        assert_eq!(current.island_displays["internal"].width, Some(195.));
+        assert_eq!(current.island_displays["external"].visible, Some(false));
+        assert!(current
+            .island_displays
+            .values()
+            .all(|screen| screen.expand_mode.unwrap_or_default() == IslandExpandMode::Hover));
+        assert_eq!(current.island_rotation_seconds, 5);
+        assert_eq!(current.island_icon_hosts, ISLAND_ICON_HOSTS);
+        let patch = serde_json::from_value(json!({
+            "islandShowAgentIcons": false,
+            "islandRotationSeconds": 45,
+            "islandIconHosts": ["codex", "codex", "dsh"]
+        }))
+        .unwrap();
+        store.patch(patch).unwrap();
+        let reloaded = SettingsStore::load(dir.path()).get().settings;
+        assert!(!reloaded.island_show_agent_icons);
+        assert_eq!(reloaded.island_rotation_seconds, 30);
+        assert_eq!(reloaded.island_icon_hosts, [HostId::Codex, HostId::Dsh]);
+        assert!(!fs::read_to_string(path).unwrap().contains("autoExpand"));
     }
 
     #[test]

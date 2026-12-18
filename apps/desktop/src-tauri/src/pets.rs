@@ -9,7 +9,13 @@ use std::fs::{self, File};
 use std::io::{self, BufReader, Cursor, Read};
 use std::path::{Path, PathBuf};
 
-pub const BUILTIN_ID: &str = "nori";
+pub const BUILTIN_ID: &str = "iPets-default";
+pub const ROUND_ID: &str = "iPets-round";
+pub const LEGACY_BUILTIN_ID: &str = "nori";
+
+fn reserved_id(id: &str) -> bool {
+    matches!(id, BUILTIN_ID | ROUND_ID | LEGACY_BUILTIN_ID)
+}
 const MAX_SHEET_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 const MAX_SHEET_EDGE: u32 = 4096;
@@ -62,23 +68,34 @@ pub struct PetImage {
     pub sheet: PetSheet,
 }
 
-pub fn codex_pets_dir(home: &Path) -> PathBuf {
-    if let Ok(value) = std::env::var("ISLET_PET_CODEX_PETS") {
-        if !value.trim().is_empty() {
-            return PathBuf::from(value);
-        }
-    }
-    home.join(".codex").join("pets")
+/// Packs live in Islet Pet's own data directory. Host directories are never scanned.
+pub fn pets_dir() -> PathBuf {
+    pets_dir_in(&crate::settings::data_dir())
+}
+
+fn pets_dir_in(data_dir: &Path) -> PathBuf {
+    data_dir.join("pets")
 }
 
 pub fn builtin() -> PetPack {
     PetPack {
         id: BUILTIN_ID.to_string(),
-        name: "Nori".to_string(),
+        name: BUILTIN_ID.to_string(),
         description: Some(
             "原创薄荷色小海灵。会呼吸、眨眼，也会陪着你一起等 AI 干完活。".to_string(),
         ),
         source: "builtin".to_string(),
+        path: None,
+        sheet: None,
+    }
+}
+
+fn round_builtin() -> PetPack {
+    PetPack {
+        id: ROUND_ID.into(),
+        name: ROUND_ID.into(),
+        description: Some("板端原创圆耳桌宠，保留了薄荷色圆身和粉色腮红。".into()),
+        source: "builtin".into(),
         path: None,
         sheet: None,
     }
@@ -200,85 +217,121 @@ fn sheet_geometry(width: u32, height: u32) -> Option<PetSheet> {
     })
 }
 
-fn scan_dir(dir: &Path, out: &mut Vec<PetPack>) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    let mut dirs: Vec<PathBuf> = entries
+fn nonempty_field<'a>(json: &'a Value, field: &str) -> Option<&'a str> {
+    json.get(field)?
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+struct PackCandidate {
+    dir: PathBuf,
+    manifest: Value,
+    id: String,
+}
+
+impl PackCandidate {
+    fn declared_sheet(&self) -> Option<&str> {
+        self.manifest.get("spritesheetPath").and_then(Value::as_str)
+    }
+}
+
+fn pack_candidates(root: &Path) -> impl Iterator<Item = PackCandidate> {
+    let mut dirs: Vec<PathBuf> = fs::read_dir(root)
+        .into_iter()
+        .flatten()
         .flatten()
         .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
         .map(|entry| entry.path())
         .collect();
     dirs.sort();
-    for pack_dir in dirs {
-        let Some(json) = read_pet_json(&pack_dir) else {
-            continue;
-        };
-        let dir_name = pack_dir
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let id = json
-            .get("id")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
+    dirs.into_iter().filter_map(|dir| {
+        let manifest = read_pet_json(&dir)?;
+        let dir_name = dir.file_name()?.to_string_lossy();
+        let id = nonempty_field(&manifest, "id")
             .unwrap_or(&dir_name)
             .to_string();
-        if id == BUILTIN_ID || out.iter().any(|pack| pack.id == id) {
-            continue;
-        }
-        let name = json
-            .get("displayName")
-            .or_else(|| json.get("name"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .unwrap_or(&dir_name)
-            .to_string();
-        let declared = json.get("spritesheetPath").and_then(Value::as_str);
-        let Some(sheet) = probe_sheet(&pack_dir, declared) else {
-            continue;
-        };
-        out.push(PetPack {
-            id,
-            name,
-            description: json
-                .get("description")
-                .and_then(Value::as_str)
-                .map(str::to_string),
-            source: "codex".to_string(),
-            path: Some(pack_dir.to_string_lossy().into_owned()),
-            sheet: Some(sheet),
-        });
-    }
+        (!reserved_id(&id)).then_some(PackCandidate { dir, manifest, id })
+    })
 }
 
-pub fn list_pets(home: &Path) -> Vec<PetPack> {
-    packs_from(&codex_pets_dir(home))
+pub fn list_pets() -> Vec<PetPack> {
+    packs_from(&pets_dir())
 }
 
 fn packs_from(root: &Path) -> Vec<PetPack> {
-    let mut packs = vec![builtin()];
-    scan_dir(root, &mut packs);
+    let mut packs = vec![builtin(), round_builtin()];
+    for candidate in pack_candidates(root) {
+        if packs.iter().any(|pack| pack.id == candidate.id) {
+            continue;
+        }
+        let Some(sheet) = probe_sheet(&candidate.dir, candidate.declared_sheet()) else {
+            continue;
+        };
+        let dir_name = candidate
+            .dir
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy();
+        let name = nonempty_field(&candidate.manifest, "displayName")
+            .or_else(|| nonempty_field(&candidate.manifest, "name"))
+            .unwrap_or(&dir_name)
+            .to_string();
+        packs.push(PetPack {
+            id: candidate.id,
+            name,
+            description: candidate
+                .manifest
+                .get("description")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            source: "pack".to_string(),
+            path: Some(candidate.dir.to_string_lossy().into_owned()),
+            sheet: Some(sheet),
+        });
+    }
     packs
 }
 
-pub fn image_for(home: &Path, pet_id: &str) -> Option<PetImage> {
-    image_from(&codex_pets_dir(home), pet_id)
+pub fn image_for(pet_id: &str) -> Option<PetImage> {
+    image_from(&pets_dir(), pet_id)
+}
+
+pub(crate) fn pack_revision(
+    pet_id: &str,
+) -> Option<(std::time::SystemTime, u64, std::time::SystemTime, u64)> {
+    let pack = pack_candidates(&pets_dir()).find(|pack| {
+        pack.id == pet_id && probe_sheet(&pack.dir, pack.declared_sheet()).is_some()
+    })?;
+    let sheet = sheet_candidates(&pack.dir, pack.declared_sheet()).find(|path| {
+        File::open(path)
+            .ok()
+            .and_then(|file| {
+                ImageReader::new(BufReader::new(file))
+                    .with_guessed_format()
+                    .ok()
+            })
+            .and_then(sheet_for_reader)
+            .is_some()
+    })?;
+    let image = fs::metadata(sheet).ok()?;
+    let manifest = fs::metadata(pack_file(&pack.dir, "pet.json")?).ok()?;
+    Some((
+        image.modified().ok()?,
+        image.len(),
+        manifest.modified().ok()?,
+        manifest.len(),
+    ))
 }
 
 fn image_from(root: &Path, pet_id: &str) -> Option<PetImage> {
-    if pet_id == BUILTIN_ID {
+    if reserved_id(pet_id) {
         return None;
     }
-    let mut packs = Vec::new();
-    scan_dir(root, &mut packs);
-    let pack = packs.into_iter().find(|pack| pack.id == pet_id)?;
-    let dir = PathBuf::from(pack.path.as_deref()?);
-    let json = read_pet_json(&dir)?;
-    let declared = json.get("spritesheetPath").and_then(Value::as_str);
-    let mut candidates = sheet_candidates(&dir, declared);
+    let pack = pack_candidates(root).find(|pack| {
+        pack.id == pet_id && probe_sheet(&pack.dir, pack.declared_sheet()).is_some()
+    })?;
+    let mut candidates = sheet_candidates(&pack.dir, pack.declared_sheet());
     candidates.find_map(|path| load_image(&path))
 }
 
@@ -317,6 +370,105 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("pet.json"), manifest.to_string()).unwrap();
         dir
+    }
+
+    #[test]
+    fn pet_library_lives_only_in_the_app_data_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path().join("islet data");
+        let library = pets_dir_in(&data);
+        assert_eq!(library, data.join("pets"));
+        let dir = pack(&library, "宠物 包", json!({"id": "custom-pet"}));
+        RgbaImage::new(192, 234)
+            .save(dir.join("spritesheet.png"))
+            .unwrap();
+        let packs = packs_from(&library);
+        assert_eq!(packs[2].id, "custom-pet");
+        assert_eq!(packs[2].source, "pack");
+        assert!(image_from(&library, "custom-pet").is_some());
+
+        let hosts = root.path().join("hosts");
+        let codex = root.path().join("codex");
+        let outside = pack(&codex.join("pets"), "outside", json!({"id": "outside"}));
+        RgbaImage::new(192, 234)
+            .save(outside.join("spritesheet.png"))
+            .unwrap();
+        let foreign = pack(
+            &hosts.join(".codex").join("pets"),
+            "foreign",
+            json!({"id": "foreign"}),
+        );
+        RgbaImage::new(192, 234)
+            .save(foreign.join("spritesheet.png"))
+            .unwrap();
+        assert_eq!(packs_from(&library).len(), 3);
+        assert!(image_from(&library, "outside").is_none());
+        assert!(image_from(&library, "foreign").is_none());
+        let empty = root.path().join("empty data");
+        let fallback = packs_from(&pets_dir_in(&empty));
+        assert_eq!(fallback.len(), 2);
+        assert_eq!(fallback[0].id, BUILTIN_ID);
+    }
+
+    #[test]
+    fn duplicate_id_uses_same_valid_pack_for_listing_and_loading() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        pack(root, "a-missing-sheet", json!({"id": "duplicate"}));
+        let first = pack(
+            root,
+            "b-first",
+            json!({"id": "duplicate", "name": "第一个"}),
+        );
+        RgbaImage::new(192, 286)
+            .save(first.join("spritesheet.png"))
+            .unwrap();
+        let later = pack(root, "c-later", json!({"id": "duplicate"}));
+        RgbaImage::new(192, 234)
+            .save(later.join("spritesheet.png"))
+            .unwrap();
+
+        let packs = packs_from(root);
+        assert_eq!(packs.len(), 3);
+        assert_eq!(packs[2].name, "第一个");
+        assert_eq!(packs[2].sheet.as_ref().unwrap().rows, 11);
+        assert_eq!(image_from(root, "duplicate").unwrap().sheet.rows, 11);
+    }
+
+    #[test]
+    fn blank_display_name_uses_manifest_name() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = pack(
+            temp.path(),
+            "pet-folder",
+            json!({"displayName": "  ", "name": " 小岛 "}),
+        );
+        RgbaImage::new(192, 234)
+            .save(dir.join("spritesheet.png"))
+            .unwrap();
+        let packs = packs_from(temp.path());
+        assert_eq!(packs[2].name, "小岛");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn loads_pack_by_id_without_round_tripping_a_lossy_directory_name() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join(OsStr::from_bytes(b"pet-\xff"));
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("pet.json"), r#"{"id":"native-path"}"#).unwrap();
+        RgbaImage::new(192, 234)
+            .save(dir.join("spritesheet.png"))
+            .unwrap();
+        let packs = packs_from(temp.path());
+        assert_eq!(packs[2].id, "native-path");
+        assert_eq!(
+            image_from(temp.path(), "native-path").unwrap().sheet.rows,
+            9
+        );
     }
 
     #[test]
@@ -388,9 +540,9 @@ mod tests {
                 .iter()
                 .map(|pack| pack.id.as_str())
                 .collect::<Vec<_>>(),
-            [BUILTIN_ID, "extended", "standard"]
+            [BUILTIN_ID, ROUND_ID, "extended", "standard"]
         );
-        assert_eq!(packs[2].name, "标准");
+        assert_eq!(packs[3].name, "标准");
         let png = image_from(root, "standard").unwrap();
         assert!(png.data_url.starts_with("data:image/png;base64,"));
         assert_eq!(png.sheet.rows, 9);
@@ -429,7 +581,7 @@ mod tests {
             std::os::unix::fs::symlink(&outside, linked.join("spritesheet.png")).unwrap();
         }
         let packs = packs_from(&root);
-        assert_eq!(packs.len(), 1);
+        assert_eq!(packs.len(), 2);
         assert_eq!(packs[0].id, BUILTIN_ID);
         assert!(image_from(&root, "relative").is_none());
         assert!(image_from(&root, BUILTIN_ID).is_none());

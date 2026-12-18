@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
 import { api, onSnapshot } from "./api";
 import { connectSnapshots } from "./snapshotFeed";
-import type { AppSnapshot } from "./types";
+import type { WindowSnapshot } from "./types";
 
-const EMPTY: AppSnapshot = {
+const EMPTY: WindowSnapshot = {
+  captureSequence: 0,
   revision: 0,
   sessions: [],
   interactions: [],
@@ -14,7 +15,7 @@ const EMPTY: AppSnapshot = {
 };
 
 export function useSnapshot() {
-  const [snapshot, setSnapshot] = useState<AppSnapshot>(EMPTY);
+  const [snapshot, setSnapshot] = useState<WindowSnapshot>(EMPTY);
   const [ready, setReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
 

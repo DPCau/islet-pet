@@ -1,0 +1,6 @@
+dependencies:
+  idf: '~5.5.5'
+  lvgl/lvgl: '==9.5.0'
+  waveshare/esp32_p4_wifi6_touch_lcd_4_3: '==1.0.1'
+  espressif/esp_hosted: '==1.4.7'
+  espressif/esp_wifi_remote: '==0.14.5'

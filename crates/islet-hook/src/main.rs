@@ -1,5 +1,8 @@
-//! Observe-only hook shim. It never waits for a user decision or reports
-//! a forwarding failure to the host; failures are logged locally when possible.
+//! Forward observations and explicitly enabled host interactions.
+
+mod app_server;
+mod interaction;
+mod local;
 
 use islet_core::{EventKind, HostId, NormalizedEvent, Surface, PROTOCOL_VERSION};
 use serde_json::{json, Map, Value};
@@ -11,19 +14,66 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("--codex-app-server") {
+        if app_server::run(&args[1..]).is_err() {
+            eprintln!("无法运行 Codex app-server，请检查 codex 路径及版本。");
+            std::process::exit(1);
+        }
+        return;
+    }
+    if args.first().map(String::as_str) == Some("--probe") {
+        if !local::probe() {
+            std::process::exit(1);
+        }
+        println!("islet-hook-v1");
+        return;
+    }
     let host = arg_value(&args, "--host").unwrap_or_else(|| "generic".to_string());
     let host_id = parse_host(&host);
     let mut input = String::new();
-    let _ = std::io::stdin().read_to_string(&mut input);
+    if std::io::stdin()
+        .take(2 * 1024 * 1024 + 1)
+        .read_to_string(&mut input)
+        .is_err()
+        || input.len() > 2 * 1024 * 1024
+    {
+        return;
+    }
     let payload: Value = serde_json::from_str(input.trim()).unwrap_or(Value::Null);
 
     let Some(kind) = map_kind(&payload) else {
         return;
     };
     let event = build_event(host_id, kind, &payload);
+    if args.iter().any(|arg| arg == "--interact") && session_id(&payload).is_some() {
+        if let Some(hook) = interaction::HookInteraction::from_hook(host_id, &payload) {
+            if let Some(request) = hook.request(&event) {
+                match local::deliver(
+                    &request,
+                    "hook",
+                    || true,
+                    |answer| hook.reply(&request, answer),
+                    print_reply,
+                ) {
+                    local::Delivery::Delivered => return,
+                    local::Delivery::Failed => {
+                        let _ = print_reply(&hook.reject());
+                        return;
+                    }
+                    local::Delivery::Unavailable => {}
+                }
+            }
+        }
+    }
     if let Err(error) = send(&event) {
         log_error(&format!("failed to send {host} event: {error}"));
     }
+}
+
+fn print_reply(reply: &Value) -> std::io::Result<()> {
+    let mut stdout = std::io::stdout().lock();
+    writeln!(stdout, "{reply}")?;
+    stdout.flush()
 }
 
 fn arg_value(args: &[String], flag: &str) -> Option<String> {
@@ -40,6 +90,7 @@ fn parse_host(value: &str) -> HostId {
         "workbuddy" | "workbuddy-desktop" => HostId::Workbuddy,
         "workbuddy_cli" | "workbuddy-cli" | "codebuddy" => HostId::WorkbuddyCli,
         "antigravity" => HostId::Antigravity,
+        "gemini" => HostId::Gemini,
         "dsh" => HostId::Dsh,
         _ => HostId::Generic,
     }
@@ -58,8 +109,8 @@ fn map_kind(payload: &Value) -> Option<EventKind> {
     let kind = match name {
         "SessionStart" => EventKind::SessionStarted,
         "SessionEnd" => EventKind::SessionEnded,
-        "UserPromptSubmit" => EventKind::PromptSubmitted,
-        "PreToolUse" => {
+        "UserPromptSubmit" | "BeforeAgent" => EventKind::PromptSubmitted,
+        "PreToolUse" | "BeforeTool" => {
             let tool = tool_name(payload).unwrap_or("工具");
             if matches!(tool, "AskUserQuestion" | "ask_user_question" | "question") {
                 EventKind::QuestionRequested
@@ -68,7 +119,7 @@ fn map_kind(payload: &Value) -> Option<EventKind> {
             }
         }
         "PermissionRequest" => EventKind::PermissionRequested,
-        "PostToolUse" => EventKind::ActivityFinished,
+        "PostToolUse" | "AfterTool" => EventKind::ActivityFinished,
         "PostInvocation" => {
             if payload.get("error").is_some_and(|value| !value.is_null()) {
                 EventKind::TurnFailed
@@ -76,7 +127,7 @@ fn map_kind(payload: &Value) -> Option<EventKind> {
                 EventKind::ActivityFinished
             }
         }
-        "Stop" => {
+        "Stop" | "AfterAgent" => {
             if stop_failed(payload) {
                 EventKind::TurnFailed
             } else {
@@ -96,6 +147,7 @@ fn tool_name(payload: &Value) -> Option<&str> {
         .get("tool_name")
         .or_else(|| payload.get("toolName"))
         .or_else(|| payload.get("tool"))
+        .or_else(|| payload.pointer("/toolCall/name"))
         .and_then(Value::as_str)
 }
 
@@ -116,15 +168,19 @@ fn stop_failed(payload: &Value) -> bool {
         })
 }
 
-fn build_event(host: HostId, kind: EventKind, payload: &Value) -> NormalizedEvent {
-    let session_id = payload
+fn session_id(payload: &Value) -> Option<&str> {
+    payload
         .get("session_id")
         .or_else(|| payload.get("sessionId"))
         .or_else(|| payload.get("conversationId"))
         .or_else(|| payload.get("thread_id"))
+        .or_else(|| payload.get("threadId"))
         .and_then(Value::as_str)
-        .unwrap_or("default")
-        .to_string();
+        .filter(|id| !id.trim().is_empty())
+}
+
+fn build_event(host: HostId, kind: EventKind, payload: &Value) -> NormalizedEvent {
+    let session_id = session_id(payload).unwrap_or("default").to_owned();
     let cwd = payload
         .get("cwd")
         .and_then(Value::as_str)
@@ -152,10 +208,20 @@ fn build_event(host: HostId, kind: EventKind, payload: &Value) -> NormalizedEven
         HostId::Workbuddy | HostId::Dsh => Surface::Desktop,
         _ => Surface::Cli,
     };
-    let event_payload = payload_for(kind, payload);
-    // Hooks are observe/notify only for now: never hold a host waiting for an
-    // answer, and never claim a permission decision on the user's behalf.
-    let reply = None;
+    let mut event_payload = payload_for(kind, payload);
+    if matches!(
+        kind,
+        EventKind::QuestionRequested | EventKind::PermissionRequested
+    ) {
+        if let Some(app) = std::env::var("__CFBundleIdentifier")
+            .ok()
+            .filter(|app| app.len() <= 128)
+        {
+            if let Some(fields) = event_payload.as_object_mut() {
+                fields.insert("sourceApp".into(), Value::String(app));
+            }
+        }
+    }
 
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -172,22 +238,14 @@ fn build_event(host: HostId, kind: EventKind, payload: &Value) -> NormalizedEven
         title,
         kind,
         payload: event_payload,
-        reply,
+        reply: None,
     }
 }
 
 fn payload_for(kind: EventKind, payload: &Value) -> Value {
     match kind {
-        EventKind::PromptSubmitted => {
-            let message = payload
-                .get("prompt")
-                .or_else(|| payload.get("user_prompt"))
-                .or_else(|| payload.get("message"))
-                .and_then(Value::as_str)
-                .unwrap_or("收到新的提示");
-            json!({ "message": truncate(message, 280) })
-        }
-        EventKind::QuestionRequested => question_payload(payload),
+        EventKind::PromptSubmitted => json!({"message":"收到新的提示"}),
+        EventKind::QuestionRequested => json!({"question":"宿主有问题需要你回答"}),
         EventKind::PermissionRequested => {
             let tool = tool_name(payload).unwrap_or("工具");
             json!({
@@ -213,36 +271,10 @@ fn payload_for(kind: EventKind, payload: &Value) -> Value {
                 .unwrap_or_else(|| "工具执行完成".to_string());
             json!({ "label": label, "tool": tool })
         }
-        EventKind::TurnCompleted => {
-            let message = payload
-                .get("message")
-                .and_then(Value::as_str)
-                .unwrap_or("这一轮完成了");
-            json!({ "message": truncate(message, 280) })
-        }
-        EventKind::TurnFailed => {
-            let message = payload
-                .get("error")
-                .and_then(Value::as_str)
-                .or_else(|| payload.get("message").and_then(Value::as_str))
-                .unwrap_or("任务失败");
-            json!({ "message": truncate(message, 280) })
-        }
-        EventKind::TurnCancelled => {
-            let message = payload
-                .get("message")
-                .and_then(Value::as_str)
-                .unwrap_or("任务已中止");
-            json!({ "message": truncate(message, 280) })
-        }
-        EventKind::Notice => {
-            let message = payload
-                .get("message")
-                .and_then(Value::as_str)
-                .or_else(|| payload.get("notification").and_then(Value::as_str))
-                .unwrap_or("收到宿主通知");
-            json!({ "message": truncate(message, 280) })
-        }
+        EventKind::TurnCompleted => json!({"message":"这一轮完成了"}),
+        EventKind::TurnFailed => json!({"message":"任务失败"}),
+        EventKind::TurnCancelled => json!({"message":"任务已中止"}),
+        EventKind::Notice => json!({"message":"收到宿主通知"}),
         EventKind::SessionStarted => json!({ "message": "会话已开始" }),
         EventKind::SessionEnded => json!({ "message": "会话已结束" }),
         EventKind::ProgressUpdated => {
@@ -254,71 +286,6 @@ fn payload_for(kind: EventKind, payload: &Value) -> Value {
             Value::Object(object)
         }
         EventKind::Heartbeat => Value::Object(Map::new()),
-    }
-}
-
-fn question_payload(payload: &Value) -> Value {
-    let input = payload
-        .get("tool_input")
-        .or_else(|| payload.get("toolInput"));
-    let question = input
-        .and_then(|value| value.get("questions"))
-        .and_then(Value::as_array)
-        .and_then(|questions| questions.first())
-        .cloned();
-    let (text, options, multi_select) = if let Some(question) = question {
-        let text = question
-            .get("question")
-            .and_then(Value::as_str)
-            .unwrap_or("需要你的回答")
-            .to_string();
-        let options = question
-            .get("options")
-            .and_then(Value::as_array)
-            .map(|items| {
-                items
-                    .iter()
-                    .filter_map(|item| {
-                        let label = item.get("label").and_then(Value::as_str)?;
-                        Some(json!({
-                            "label": label,
-                            "description": item.get("description").and_then(Value::as_str)
-                        }))
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        let multi = question
-            .get("multiSelect")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        (text, options, multi)
-    } else {
-        (
-            input
-                .and_then(|value| value.get("question"))
-                .and_then(Value::as_str)
-                .unwrap_or("需要你的回答")
-                .to_string(),
-            Vec::new(),
-            false,
-        )
-    };
-    json!({
-        "question": truncate(&text, 400),
-        "options": options,
-        "multiSelect": multi_select,
-        "allowOther": true
-    })
-}
-
-fn truncate(text: &str, max: usize) -> String {
-    let mut chars = text.chars();
-    let shortened: String = chars.by_ref().take(max).collect();
-    if chars.next().is_some() {
-        format!("{shortened}…")
-    } else {
-        shortened
     }
 }
 
@@ -341,6 +308,30 @@ fn data_dir() -> PathBuf {
 }
 
 fn send(event: &NormalizedEvent) -> Result<(), String> {
+    let (port, token) = runtime()?;
+    let body = serde_json::to_vec(event).map_err(|error| error.to_string())?;
+    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    let mut stream = TcpStream::connect_timeout(&address, Duration::from_millis(800))
+        .map_err(|error| error.to_string())?;
+    stream
+        .set_write_timeout(Some(Duration::from_millis(1500)))
+        .map_err(|error| format!("configure write timeout: {error}"))?;
+    let request = format!(
+        "POST /v1/events?source=hook HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    stream
+        .write_all(request.as_bytes())
+        .and_then(|_| stream.write_all(&body))
+        .map_err(|error| error.to_string())?;
+    let status = read_status(&mut stream)?;
+    if !(200..300).contains(&status) {
+        return Err(format!("local ingress returned HTTP {status}"));
+    }
+    Ok(())
+}
+
+fn runtime() -> Result<(u16, String), String> {
     let runtime_path = data_dir().join("runtime").join("ingress.json");
     let bytes = std::fs::read(&runtime_path)
         .map_err(|error| format!("runtime file {}: {error}", runtime_path.display()))?;
@@ -356,29 +347,17 @@ fn send(event: &NormalizedEvent) -> Result<(), String> {
         .get("token")
         .and_then(Value::as_str)
         .ok_or_else(|| "runtime file has no token".to_string())?;
-    let body = serde_json::to_vec(event).map_err(|error| error.to_string())?;
-    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-    let mut stream = TcpStream::connect_timeout(&address, Duration::from_millis(800))
-        .map_err(|error| error.to_string())?;
-    stream
-        .set_write_timeout(Some(Duration::from_millis(1500)))
-        .map_err(|error| format!("configure write timeout: {error}"))?;
-    let request = format!(
-        "POST /v1/events HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        body.len()
-    );
-    stream
-        .write_all(request.as_bytes())
-        .and_then(|_| stream.write_all(&body))
-        .map_err(|error| error.to_string())?;
-    let status = read_status(&mut stream)?;
-    if !(200..300).contains(&status) {
-        return Err(format!("local ingress returned HTTP {status}"));
+    if token.is_empty()
+        || !token
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
+    {
+        return Err("runtime file has an invalid token".into());
     }
-    Ok(())
+    Ok((port, token.to_owned()))
 }
 
-/// The shim only needs the status code, not headers, the body, or connection EOF.
+/// Observation only needs the response status line.
 fn read_status(stream: &mut TcpStream) -> Result<u16, String> {
     let deadline = Instant::now() + Duration::from_millis(1500);
     let mut buf = [0; 512];

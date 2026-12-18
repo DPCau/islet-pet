@@ -1,12 +1,17 @@
 //! Shared runtime state for commands and the local HTTP ingress.
 
-use crate::settings::{RuntimeInfo, SettingsStore};
-use islet_core::{AppSnapshot, ApplyOutcome, CoreState, NormalizedEvent};
+use crate::{
+    devices::{DeviceDiscovery, DeviceLink, DeviceManager},
+    island_status::IslandStatus,
+    settings::{RuntimeInfo, SettingsStore},
+};
+use islet_core::{AppSnapshot, ApplyOutcome, CoreState, NormalizedEvent, PendingPrompt};
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::time::Instant;
 use tokio::sync::oneshot;
 
 pub type PendingReplies = Mutex<HashMap<String, oneshot::Sender<Value>>>;
@@ -14,11 +19,18 @@ pub type PendingReplies = Mutex<HashMap<String, oneshot::Sender<Value>>>;
 pub struct AppState {
     pub core: Mutex<CoreState>,
     pub window_snapshots: WindowSnapshots,
+    pub devices: Mutex<DeviceManager>,
+    pub device_discovery: DeviceDiscovery,
+    pub device_link: DeviceLink,
+    pub(crate) device_trust: crate::devices::secure::TrustState,
     pub settings: SettingsStore,
     pub runtime: RuntimeInfo,
     pub app: Option<tauri::AppHandle>,
     /// Blocking HTTP hook requests waiting for a UI answer, keyed by event id.
     pub pending_replies: PendingReplies,
+    pub host_activity: Mutex<HashMap<islet_core::HostId, i64>>,
+    pub(crate) demo_prompt: Mutex<Option<String>>,
+    pub(crate) board_handoff: Mutex<Option<Value>>,
 }
 
 pub fn now_ms() -> i64 {
@@ -32,6 +44,8 @@ pub fn now_ms() -> i64 {
 #[serde(rename_all = "camelCase")]
 pub struct WindowSnapshot {
     pub capture_sequence: u64,
+    pub island_status: IslandStatus,
+    pub replyable_prompts: Vec<String>,
     #[serde(flatten)]
     pub snapshot: AppSnapshot,
 }
@@ -48,18 +62,65 @@ impl WindowSnapshots {
         }
         // Assign the sequence under the core lock, not when dispatching the result.
         // Core revisions can reset and timer-derived pet views can share a revision.
+        let snapshot = core.snapshot(now);
         WindowSnapshot {
+            replyable_prompts: Vec::new(),
             capture_sequence: self.0.fetch_add(1, Ordering::Relaxed) + 1,
-            snapshot: core.snapshot(now),
+            island_status: IslandStatus::from(&snapshot),
+            snapshot,
         }
     }
 }
 
 impl AppState {
+    pub fn revoke_source(&self, host: islet_core::HostId, source: islet_core::InteractionSource) {
+        let changed = self
+            .core
+            .lock()
+            .unwrap()
+            .revoke_source(host, source, now_ms());
+        if changed {
+            self.publish();
+        }
+    }
+
+    pub fn capture(&self, prune: bool) -> WindowSnapshot {
+        let mut capture = self.window_snapshots.capture(&self.core, prune);
+        let replies = self.pending_replies.lock().unwrap();
+        let demo = self.demo_prompt.lock().unwrap();
+        capture.replyable_prompts = capture
+            .snapshot
+            .sessions
+            .iter()
+            .filter_map(|session| session.pending.as_ref())
+            .filter(|prompt| is_answerable(&replies, demo.as_deref(), &prompt.event_id))
+            .map(|prompt| prompt.event_id.clone())
+            .collect();
+        capture
+    }
+
     pub fn publish(&self) {
-        let snapshot = self.window_snapshots.capture(&self.core, false);
+        let snapshot = self.capture(false);
+        self.sync_device(&snapshot);
         if let Some(app) = &self.app {
+            #[cfg(target_os = "macos")]
+            crate::macos_windows::observe(app, snapshot.capture_sequence, &snapshot.island_status);
             let _ = tauri::Emitter::emit(app, "islet://snapshot", snapshot);
+        }
+    }
+
+    pub fn sync_device(&self, capture: &WindowSnapshot) {
+        let failure = {
+            let mut devices = self.devices.lock().unwrap();
+            devices.observe(capture.capture_sequence, &capture.snapshot);
+            match devices.poll(Instant::now()) {
+                Ok(_) => None,
+                Err(error) => Some(error),
+            }
+        };
+        if let Some(error) = failure {
+            eprintln!("[islet-pet] device link rejected by protocol layer: {error}");
+            self.device_link.transport_failed();
         }
     }
 }
@@ -92,21 +153,70 @@ pub fn apply_ingress_event(
     (outcome, receiver)
 }
 
+fn is_answerable(
+    replies: &HashMap<String, oneshot::Sender<Value>>,
+    demo: Option<&str>,
+    id: &str,
+) -> bool {
+    demo == Some(id) || replies.get(id).is_some_and(|sender| !sender.is_closed())
+}
+
 pub fn resolve_pending(state: &AppState, event_id: &str, answer: Value) -> bool {
+    resolve_pending_inner(state, event_id, answer, None)
+}
+
+pub(crate) fn resolve_board_prompt(
+    state: &AppState,
+    prompt: &PendingPrompt,
+    answer: Value,
+) -> bool {
+    resolve_pending_inner(state, &prompt.event_id, answer, Some(prompt))
+}
+
+fn resolve_pending_inner(
+    state: &AppState,
+    event_id: &str,
+    answer: Value,
+    expected: Option<&PendingPrompt>,
+) -> bool {
     let mut core = state.core.lock().unwrap();
-    let previous_revision = core.revision();
-    let answered = core.answer(event_id, answer.clone(), now_ms());
-    if answered {
-        if let Some(sender) = state.pending_replies.lock().unwrap().remove(event_id) {
-            let _ = sender.send(answer);
+    let mut replies = state.pending_replies.lock().unwrap();
+    let mut demo = state.demo_prompt.lock().unwrap();
+    let now = now_ms();
+    if !is_answerable(&replies, demo.as_deref(), event_id) {
+        return false;
+    }
+    if let Some(expected) = expected {
+        let mut matches = core
+            .snapshot(now)
+            .sessions
+            .into_iter()
+            .filter(|s| !s.ended)
+            .filter_map(|s| s.pending)
+            .filter(|p| p.event_id == event_id);
+        if matches.next().as_ref() != Some(expected) || matches.next().is_some() {
+            return false;
         }
     }
+    let previous_revision = core.revision();
+    let answered = core.answer(event_id, answer.clone(), now);
+    let delivered = if answered && demo.as_deref() == Some(event_id) {
+        *demo = None;
+        true
+    } else {
+        answered
+            && replies
+                .remove(event_id)
+                .is_some_and(|sender| sender.send(answer).is_ok())
+    };
     let changed = core.revision() != previous_revision;
+    drop(demo);
+    drop(replies);
     drop(core);
     if changed {
         state.publish();
     }
-    answered
+    delivered
 }
 
 /// Serialize expiry with answer/cancellation delivery. A completed receiver

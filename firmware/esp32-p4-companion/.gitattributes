@@ -1,0 +1,2 @@
+# Unified diff context requires its leading space, even on blank and tab-indented lines.
+idf-5.5.5-tinycrypt-ecc.patch whitespace=-blank-at-eol,-space-before-tab

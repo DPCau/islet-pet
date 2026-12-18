@@ -4,7 +4,7 @@
 
 ## 应用行为
 
-- 原生宿主 hook 默认仅观测和提醒，不等待应用内作答，不替宿主做权限决定。显式安装并启用的 Host-only 插件（当前为 DeepSeek Harness）可以逐次询问并回传用户明确填写的回答或“允许一次 / 拒绝”决定；不提供“始终允许”，不自动跳过，不编造答案，不回传其他宿主。
+- 原生宿主 hook 默认仅观测和提醒，不等待应用内作答，不替宿主做权限决定。用户显式启用的交互 Hook、Codex app-server 代理和 DeepSeek Harness Host-only 插件可以按各宿主能力逐次询问并回传用户明确填写的回答或“允许一次 / 拒绝”决定；不提供“始终允许”，不自动跳过，不编造答案，不回传其他宿主。
 - 宿主接入为可选功能；[README](README.md) 列出了适配器和使用限制。
 
 ## 硬性约束
@@ -33,7 +33,7 @@ docs/                         公开技术文档与发布说明
 ## 约定
 
 - 事件字段 JSON 使用 **camelCase**；`EventKind` 使用点号字符串：`session.started`、`session.ended`、`prompt.submitted`、`activity.started`、`activity.finished`、`permission.requested`、`question.requested`、`progress.updated`、`turn.completed`、`turn.failed`、`turn.cancelled`、`notice`。
-- `HostId`：`claude_code`、`codex`、`workbuddy`、`workbuddy_cli`、`antigravity`、`dsh`、`generic`。
+- `HostId`：`claude_code`、`codex`、`workbuddy`、`workbuddy_cli`、`antigravity`、`gemini`、`dsh`、`generic`。
 - `Surface`：`cli`、`desktop`、`ide`。
 - 前端只做视图；会话、设置、宠物列表以 Rust 侧为准。前端使用 Tauri 事件 `islet://snapshot` 接收 `AppSnapshot`，并调用 `get_snapshot` 读取快照。
 - 主题：深色半透明玻璃、圆角、系统字体；岛收起 180×40，展开约 400×自适应；桌宠窗口透明无边框。

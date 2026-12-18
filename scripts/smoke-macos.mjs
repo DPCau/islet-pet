@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
+import { createInterface } from "node:readline";
 import { mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
 import { createServer } from "node:net";
@@ -71,6 +72,102 @@ function localRequest(port, token, path, body) {
   });
 }
 
+async function interactiveSmoke({ shim, env, hosts, root, request }) {
+  const pending = (session) => until(async () => {
+    const snapshot = (await request("snapshot")).body;
+    return snapshot.interactions.find((item) => item.sessionId === session && item.state === "pending");
+  }, "未收到隔离交互请求");
+  const answer = async (interaction, body) => {
+    const result = await request(`interactions/${interaction.id}/answer`, { body });
+    assert.equal(result.status, 200);
+  };
+  const command = (host) => ({ type: "command", command: shim + " --interact --host " + host + " --islet-pet" });
+  const configure = async (host, file, events) => {
+    const config = join(hosts, file);
+    await mkdir(dirname(config), { recursive: true });
+    const hooks = Object.fromEntries(events.map((event) => [event, [{ hooks: [command(host)] }]]));
+    await writeFile(config, JSON.stringify({ hooks }));
+    return config;
+  };
+  const invoke = (host, session, input) => {
+    const child = runFile(shim, ["--interact", "--host", host, "--islet-pet"], { env, timeout: 12_000 });
+    child.child.stdin.end(JSON.stringify({ session_id: session, ...input }));
+    return child.then(({ stdout }) => JSON.parse(stdout));
+  };
+  const approval = { hook_event_name: "PermissionRequest", tool_name: "Read", tool_input: { file_path: "sensitive-path" } };
+  const config = await configure("codex", ".codex/hooks.json", ["PermissionRequest"]);
+  const allow = invoke("codex", "permission", approval);
+  const permission = await pending("permission");
+  assert.ok(!JSON.stringify(permission).includes("sensitive-path"));
+  assert.equal((await request(`interactions/${permission.id}/answer`, { body: { decision: "allow" } })).status, 422);
+  await answer(permission, { decision: "allow-once" });
+  assert.deepEqual((await allow).hookSpecificOutput, { hookEventName: "PermissionRequest", decision: { behavior: "allow" } });
+  assert.equal((await request(`interactions/${permission.id}`)).body.interaction.state, "confirmed");
+  const revoke = invoke("codex", "revoke", approval);
+  const revoked = await pending("revoke");
+  await writeFile(config, "{}");
+  await answer(revoked, { decision: "allow-once" });
+  assert.equal((await revoke).hookSpecificOutput.decision.behavior, "deny");
+  const question = { hook_event_name: "PreToolUse", tool_name: "AskUserQuestion", tool_input: { questions: [
+    { question: "哪几项？", options: [{ label: "甲" }, { label: "乙" }], multiSelect: true },
+    { question: "原因？", options: [{ label: "默认" }], multiSelect: false },
+  ] } };
+  for (const [host, file] of [["claude_code", ".claude/settings.json"], ["workbuddy_cli", ".codebuddy/settings.json"], ["workbuddy", ".workbuddy/settings.json"]]) {
+    await configure(host, file, ["PermissionRequest", "PreToolUse"]);
+    const reply = invoke(host, host, question);
+    const item = await pending(host);
+    assert.equal(item.questions.length, 2);
+    await answer(item, { answers: [{ id: "q1", custom: "手写内容" }, { id: "q0", selected: ["乙", "甲"] }] });
+    assert.deepEqual((await reply).hookSpecificOutput.updatedInput, { ...question.tool_input, answers: { "哪几项？": "乙,甲", "原因？": "手写内容" } });
+    const denied = invoke(host, host, approval);
+    await answer(await pending(host), { decision: "reject" });
+    assert.equal((await denied).hookSpecificOutput.decision.behavior, "deny");
+  }
+  await configure("gemini", ".gemini/settings.json", ["BeforeTool"]);
+  const gate = invoke("gemini", "gate", { hook_event_name: "BeforeTool", tool_name: "read_file" });
+  const gated = await pending("gate");
+  await request(`interactions/${gated.id}/cancel`, { body: {} });
+  assert.equal((await gate).decision, "deny");
+
+  // A mock app-server echoes client frames. Responses therefore traverse both
+  // pipes, including the path which bypasses Islet for secret input requests.
+  const mock = join(root, "codex");
+  await writeFile(mock, '#!/bin/sh\n[ "$1" = app-server ] || exit 1\nexec /bin/cat\n', { mode: 0o700 });
+  const proxy = spawn(shim, ["--codex-app-server"], { env: { ...env, PATH: root } });
+  const lines = createInterface({ input: proxy.stdout })[Symbol.asyncIterator]();
+  const next = async () => {
+    const line = await Promise.race([lines.next(), delay(6000, null, { ref: false })]);
+    assert.ok(line?.value, "app-server 响应超时");
+    return JSON.parse(line.value);
+  };
+  const send = (message) => proxy.stdin.write(JSON.stringify(message) + "\n");
+  try {
+    const params = { threadId: "thread", turnId: "turn", itemId: "item" };
+    const prompt = { id: "ask", method: "item/tool/requestUserInput", params: { ...params, questions: [{ id: "id1", question: "选项？", options: null }] } };
+    const secret = { ...prompt, params: { ...params, questions: [{ ...prompt.params.questions[0], isSecret: true }] } };
+    send(secret);
+    assert.deepEqual(await next(), secret);
+    send(prompt);
+    const ask = await pending("thread");
+    send({ id: 0, method: "item/commandExecution/requestApproval", params: { ...params, threadId: "second", command: "private-test" } });
+    const cmd = await pending("second");
+    assert.ok(!JSON.stringify(cmd).includes("private-test"));
+    await answer(cmd, { decision: "allow-once" });
+    assert.deepEqual(await next(), { id: 0, result: { decision: "accept" } });
+    await answer(ask, { answers: [{ id: "id1", custom: "自定义" }] });
+    assert.deepEqual(await next(), { id: "ask", result: { answers: { id1: { answers: ["自定义"] } } } });
+    send({ id: 23, method: "item/fileChange/requestApproval", params });
+    const cancel = await pending("thread");
+    const resolved = { method: "serverRequest/resolved", params: { requestId: 23, threadId: "thread" } };
+    send(resolved);
+    assert.deepEqual(await next(), resolved);
+    await until(async () => (await request(`interactions/${cancel.id}`)).body.interaction.state === "cancelled", "取消未同步");
+  } finally {
+    proxy.stdin.end();
+    await once(proxy, "exit");
+  }
+}
+
 async function smoke() {
   assert.equal(process.platform, "darwin", "此检查需要 macOS 图形登录会话");
   const app = resolve(process.argv[2] ?? "target/debug/islet-pet-desktop");
@@ -81,7 +178,7 @@ async function smoke() {
   const hosts = join(root, "hosts");
   const runtimeFile = join(data, "runtime", "ingress.json");
   const hookLog = join(data, "logs", "hook.log");
-  const env = { ...process.env, ISLET_PET_HOME: data, ISLET_PET_HOSTS_HOME: hosts, ISLET_PET_CODEX_PETS: join(hosts, ".codex", "pets") };
+  const env = { ...process.env, ISLET_PET_HOME: data, ISLET_PET_HOSTS_HOME: hosts };
   const reserved = createServer();
   let child;
   let stopped;
@@ -102,7 +199,7 @@ async function smoke() {
     reserved.listen(0, "127.0.0.1");
     await listening;
     const ingressPort = reserved.address().port;
-    await writeFile(join(data, "settings.json"), JSON.stringify({ ingressPort, islandEnabled: false, petEnabled: false }), { mode: 0o600 });
+    await writeFile(join(data, "settings.json"), JSON.stringify({ ingressPort, islandEnabled: false, petEnabled: false, codexAppServerInteractions: true }), { mode: 0o600 });
 
     child = spawn(app, [], {
       env,
@@ -282,6 +379,9 @@ async function smoke() {
     assert.equal((await request("reply", { body: { eventId: claude.pending.eventId, answer } })).status, 404);
     assert.ok((await readFile(hookLog, "utf8")) === offlineLog, "在线转发不应产生新诊断：shim 应在无人作答时收到成功状态");
     assert.deepEqual(await readdir(hosts), []);
+    assert.equal((await request("hook-check", { authorized: false })).status, 401);
+    assert.equal((await runFile(shim, ["--probe"], { env })).stdout.trim(), "islet-hook-v1");
+    await interactiveSmoke({ shim, env, hosts, root, request });
   } finally {
     try {
       if (child?.pid && child.exitCode === null && child.signalCode === null) {
@@ -298,7 +398,7 @@ async function smoke() {
       await rm(root, { recursive: true });
     }
   }
-  process.stdout.write("通过：空宿主目录启动、端口回退、鉴权、批量校验与去重、跨宿主桌宠状态、阻塞提问的答复/撤销/超时、真实 shim 在线转发与离线静默退出。\n");
+  process.stdout.write("通过：空宿主目录启动、端口回退、鉴权、批量校验与去重、跨宿主桌宠状态、阻塞提问的答复/撤销/超时、真实 shim 在线转发、逐次授权与回答、撤销、app-server 和离线静默退出。\n");
 }
 
 await smoke();

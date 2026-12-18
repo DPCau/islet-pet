@@ -10,8 +10,9 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use base64::Engine;
 use islet_core::{
-    ApplyOutcome, EventKind, Interaction, InteractionAck, InteractionAnswer, InteractionCreate,
-    InteractionRequest, InteractionState, InteractionUpdate, NormalizedEvent, PROTOCOL_VERSION,
+    ApplyOutcome, EventKind, HostId, Interaction, InteractionAck, InteractionAnswer,
+    InteractionCreate, InteractionRequest, InteractionSource, InteractionState, InteractionUpdate,
+    NormalizedEvent, PROTOCOL_VERSION,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -81,6 +82,7 @@ fn subtle_eq(a: &[u8], b: &[u8]) -> bool {
 fn router(state: Arc<AppState>) -> Router {
     Router::new()
         .route("/v1/health", get(health))
+        .route("/v1/hook-check", get(hook_check))
         .route("/v1/events", post(post_events))
         .route("/v1/reply", post(post_reply))
         .route("/v1/replies", post(post_reply))
@@ -100,6 +102,19 @@ pub async fn serve(listener: TcpListener, state: Arc<AppState>) -> io::Result<()
     axum::serve(listener, router(state))
         .await
         .map_err(io::Error::other)
+}
+
+async fn hook_check(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    if !authorized(&headers, &state.runtime.token) {
+        return Err(api_error(
+            StatusCode::UNAUTHORIZED,
+            "missing or invalid token",
+        ));
+    }
+    Ok(Json(json!({"ok":true, "protocol": PROTOCOL_VERSION})))
 }
 
 async fn health() -> Json<Value> {
@@ -167,6 +182,7 @@ fn parse_events(body: &[u8]) -> Result<Vec<NormalizedEvent>, ApiError> {
 async fn post_events(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
+    Query(query): Query<SourceQuery>,
     body: Bytes,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     if !authorized(&headers, &state.runtime.token) {
@@ -179,6 +195,13 @@ async fn post_events(
     let mut results = Vec::with_capacity(events.len());
     for event in events {
         let event = event.sanitized(now_ms(), || format!("http-{}", uuid::Uuid::new_v4()));
+        if query.source == Some(InteractionSource::Hook) || event.host == HostId::Dsh {
+            state
+                .host_activity
+                .lock()
+                .unwrap()
+                .insert(event.host, now_ms());
+        }
         let event_id = event.id.clone();
         let wants_reply = event
             .reply
@@ -303,11 +326,36 @@ fn parse_interaction_body<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result
     })
 }
 
+#[derive(Debug, Default, Deserialize)]
+struct SourceQuery {
+    source: Option<InteractionSource>,
+}
+
+fn check_source(
+    state: &AppState,
+    host: HostId,
+    source: Option<InteractionSource>,
+) -> Result<(), ApiError> {
+    let enabled = match source {
+        None => true,
+        Some(InteractionSource::Hook) => {
+            islet_hosts::interactive_configured(&crate::settings::host_home(), host)
+        }
+        Some(InteractionSource::CodexAppServer) => {
+            host == HostId::Codex && state.settings.get().settings.codex_app_server_interactions
+        }
+    };
+    enabled
+        .then_some(())
+        .ok_or_else(|| api_error(StatusCode::FORBIDDEN, "interaction source disabled"))
+}
+
 /// A host adapter submits a fully structured request. The app confirms receipt
 /// here; only after a successful response may the adapter own the answer.
 async fn post_interaction(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
+    Query(query): Query<SourceQuery>,
     body: Bytes,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     if !authorized(&headers, &state.runtime.token) {
@@ -320,13 +368,18 @@ async fn post_interaction(
     let request = parsed
         .normalized(|| format!("islet-{}", uuid::Uuid::new_v4()))
         .map_err(|error| api_error(StatusCode::UNPROCESSABLE_ENTITY, error))?;
+    let host = request.host;
+    check_source(&state, host, query.source)?;
     let (outcome, interaction, changed) = {
         let mut core = state.core.lock().unwrap();
         let before = core.revision();
-        let (outcome, interaction) = core.create_interaction(request, now_ms());
+        let (outcome, interaction) = core.create_from(request, query.source, now_ms());
         (outcome, interaction, core.revision() != before)
     };
     if changed {
+        if query.source == Some(InteractionSource::Hook) || host == HostId::Dsh {
+            state.host_activity.lock().unwrap().insert(host, now_ms());
+        }
         state.publish();
     }
     match outcome {
@@ -387,6 +440,7 @@ async fn get_interaction(
 struct WaitQuery {
     #[serde(default)]
     wait_ms: Option<u64>,
+    source: Option<InteractionSource>,
 }
 
 /// Long poll until the request leaves `pending`, the bounded wait elapses, or
@@ -418,11 +472,15 @@ async fn wait_interaction(
         let Some(interaction) = interaction else {
             return Err(api_error(StatusCode::NOT_FOUND, "unknown interaction id"));
         };
-        if interaction.state != InteractionState::Pending {
-            return Ok(Json(wait_value(&interaction)));
+        if interaction.source != query.source {
+            return Err(api_error(
+                StatusCode::FORBIDDEN,
+                "interaction source mismatch",
+            ));
         }
         let now = Instant::now();
-        if now >= deadline {
+        if interaction.state != InteractionState::Pending || now >= deadline {
+            check_source(&state, interaction.host, interaction.source)?;
             return Ok(Json(wait_value(&interaction)));
         }
         let remaining = deadline
@@ -562,6 +620,10 @@ mod tests {
         Arc::new(AppState {
             core: Mutex::new(CoreState::new()),
             window_snapshots: WindowSnapshots::default(),
+            devices: Mutex::default(),
+            device_discovery: crate::devices::DeviceDiscovery::default(),
+            device_link: crate::devices::DeviceLink::default(),
+            device_trust: Default::default(),
             settings: SettingsStore::load(dir.path()),
             runtime: RuntimeInfo {
                 port: 0,
@@ -572,7 +634,45 @@ mod tests {
             },
             app: None,
             pending_replies: PendingReplies::default(),
+            host_activity: Mutex::default(),
+            demo_prompt: Mutex::default(),
+            board_handoff: Mutex::default(),
         })
+    }
+
+    #[test]
+    fn desktop_publication_feeds_the_optional_companion_transport() {
+        use crate::devices::{DeviceTransport, FakeTransport};
+        use islet_device_protocol::{
+            Message, Mood, Packet, Reassembler, Snapshot, MIN_VALUE_BYTES,
+        };
+
+        let state = test_state();
+        let (transport, mut peer) = FakeTransport::pair(MIN_VALUE_BYTES);
+        state.devices.lock().unwrap().attach(transport).unwrap();
+        state.publish();
+        state
+            .devices
+            .lock()
+            .unwrap()
+            .poll(std::time::Instant::now())
+            .unwrap();
+
+        let mut receiver = Reassembler::default();
+        let packet = loop {
+            let frame = peer.read_frame().unwrap().expect("snapshot frame");
+            if let Some(bytes) = receiver.push(&frame).unwrap() {
+                break Packet::decode(&bytes).unwrap();
+            }
+        };
+        assert_eq!(
+            packet.message,
+            Message::StateSnapshot(Snapshot {
+                mood: Mood::Idle,
+                active_sessions: 0,
+                unread: 0,
+            })
+        );
     }
 
     fn auth() -> HeaderMap {
@@ -603,6 +703,7 @@ mod tests {
         let (status, Json(body)) = post_interaction(
             State(state.clone()),
             auth(),
+            Query(SourceQuery::default()),
             Bytes::from(serde_json::to_vec(&question_body(id)).unwrap()),
         )
         .await
@@ -616,6 +717,7 @@ mod tests {
         let unauthorized = post_interaction(
             State(state.clone()),
             HeaderMap::new(),
+            Query(SourceQuery::default()),
             Bytes::from(serde_json::to_vec(&question_body("no-auth")).unwrap()),
         )
         .await
@@ -634,6 +736,7 @@ mod tests {
         let conflict = post_interaction(
             State(state.clone()),
             auth(),
+            Query(SourceQuery::default()),
             Bytes::from(serde_json::to_vec(&changed).unwrap()),
         )
         .await
@@ -704,7 +807,10 @@ mod tests {
             State(state.clone()),
             auth(),
             Path("wait".to_string()),
-            Query(WaitQuery { wait_ms: Some(0) }),
+            Query(WaitQuery {
+                source: None,
+                wait_ms: Some(0),
+            }),
         )
         .await
         .unwrap();
@@ -736,6 +842,7 @@ mod tests {
             auth(),
             Path("wait".to_string()),
             Query(WaitQuery {
+                source: None,
                 wait_ms: Some(1_000),
             }),
         )

@@ -2,7 +2,7 @@
 #![cfg(unix)]
 
 use islet_core::{EventKind, HostId, NormalizedEvent};
-use islet_hosts::{detect_all, set_enabled};
+use islet_hosts::{detect_all, set_enabled, set_mode};
 use serde_json::{json, Value};
 use std::fs;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
@@ -11,6 +11,12 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 fn receive(listener: &TcpListener) -> (NormalizedEvent, TcpStream) {
+    let (request, body, stream) = receive_http(listener);
+    assert_eq!(request, "POST /v1/events?source=hook HTTP/1.1");
+    (serde_json::from_value(body).unwrap(), stream)
+}
+
+fn receive_http(listener: &TcpListener) -> (String, Value, TcpStream) {
     let deadline = Instant::now() + Duration::from_secs(5);
     let stream = loop {
         match listener.accept() {
@@ -31,7 +37,7 @@ fn receive(listener: &TcpListener) -> (NormalizedEvent, TcpStream) {
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
     reader.read_line(&mut line).unwrap();
-    assert_eq!(line.trim_end(), "POST /v1/events HTTP/1.1");
+    let request = line.trim_end().to_owned();
     let mut length = None;
     let mut authorized = false;
     loop {
@@ -54,7 +60,12 @@ fn receive(listener: &TcpListener) -> (NormalizedEvent, TcpStream) {
     assert!(length < 4096);
     let mut body = vec![0; length];
     reader.read_exact(&mut body).unwrap();
-    (serde_json::from_slice(&body).unwrap(), reader.into_inner())
+    let parsed = if body.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&body).unwrap()
+    };
+    (request, parsed, reader.into_inner())
 }
 
 fn fixture_ingress(data: &std::path::Path) -> TcpListener {
@@ -191,4 +202,113 @@ fn codebuddy_install_forward_uninstall() {
 #[test]
 fn antigravity_install_forward_uninstall() {
     exercise(HostId::Antigravity, ".gemini/config/hooks.json");
+}
+
+#[test]
+fn gemini_install_forward_uninstall() {
+    exercise(HostId::Gemini, ".gemini/settings.json");
+}
+
+fn respond(mut stream: TcpStream, status: u16, body: Value) {
+    let body = body.to_string();
+    write!(
+        stream,
+        "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+    .unwrap();
+}
+
+/// Exercise the installed command with no desktop, external CLI or hardware.
+#[test]
+fn interactive_hook_only_delivers_a_valid_decision_for_the_accepted_request() {
+    for scenario in ["allow", "mismatch", "invalid", "disconnect", "conflict"] {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let data = home.join("data");
+        fs::create_dir_all(home.join(".codex")).unwrap();
+        let shim = format!(
+            "'{}'",
+            env!("CARGO_BIN_EXE_islet-hook").replace('\'', "'\\''")
+        );
+        let cfg = set_mode(
+            home,
+            HostId::Codex,
+            true,
+            true,
+            &shim,
+            &data.join("backups"),
+        )
+        .unwrap();
+        let doc: Value =
+            serde_json::from_slice(&fs::read(cfg.config_path.unwrap()).unwrap()).unwrap();
+        let cmd = doc["hooks"]["PermissionRequest"][0]["hooks"][0]["command"]
+            .as_str()
+            .unwrap();
+        let listener = fixture_ingress(&data);
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", cmd])
+            .env("ISLET_PET_HOME", &data)
+            .env("ISLET_PET_HOSTS_HOME", home)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let input = json!({"session_id":"case","hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"private-command"}});
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(input.to_string().as_bytes())
+            .unwrap();
+        let (create, mut req, stream) = receive_http(&listener);
+        assert_eq!(create, "POST /v1/interactions?source=hook HTTP/1.1");
+        assert!(!req.to_string().contains("private-command"));
+        let id = req["id"].as_str().unwrap().to_owned();
+        if scenario == "conflict" {
+            respond(stream, 409, json!({"ok":false}));
+        } else {
+            req["state"] = json!("pending");
+            if scenario == "mismatch" {
+                req["sessionId"] = json!("different");
+            }
+            respond(stream, 202, json!({"ok":true,"interaction":req}));
+            if scenario != "mismatch" {
+                let (wait, _, stream) = receive_http(&listener);
+                assert!(
+                    wait.starts_with(&format!("GET /v1/interactions/{id}/wait?"))
+                        && wait.contains("source=hook")
+                );
+                if scenario == "disconnect" {
+                    drop(stream);
+                } else {
+                    let mut reply = json!({"decision":"allow-once"});
+                    if scenario == "invalid" {
+                        reply["remember"] = json!(true);
+                    }
+                    respond(
+                        stream,
+                        200,
+                        json!({"id":id,"ok":true,"status":"answered","answer":reply}),
+                    );
+                }
+            }
+            let (cancel_or_ack, _, stream) = receive_http(&listener);
+            let op = if scenario == "allow" { "ack" } else { "cancel" };
+            assert_eq!(
+                cancel_or_ack,
+                format!("POST /v1/interactions/{id}/{op} HTTP/1.1")
+            );
+            respond(stream, 200, json!({"ok":true}));
+        }
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success() && output.stderr.is_empty());
+        let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(
+            reply["hookSpecificOutput"]["decision"]["behavior"],
+            if scenario == "allow" { "allow" } else { "deny" }
+        );
+        assert!(matches!(listener.accept(),Err(e) if e.kind()==ErrorKind::WouldBlock));
+    }
 }

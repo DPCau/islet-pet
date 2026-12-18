@@ -5,7 +5,7 @@
 ## 组件与数据流
 
 ```text
-宿主 hook → islet-hook ─┐
+宿主 Hook / Codex 代理 ──┐
 DeepSeek Harness 插件 ──┼→ 本机 HTTP 入口 → 会话状态机 / 交互记录 → Tauri 快照 → 灵动岛 / 桌宠
 通用 HTTP 客户端 ────────┘
 ```
@@ -13,7 +13,7 @@ DeepSeek Harness 插件 ──┼→ 本机 HTTP 入口 → 会话状态机 / �
 - `apps/desktop` 使用 Tauri 2、Rust 和 React，提供灵动岛、桌宠和设置三个窗口。
 - `crates/islet-core` 定义归一化事件、会话状态和结构化交互记录。会话按 `(host, sessionId)` 区分，当前会话、近期事件和交互记录保存在内存中。
 - `crates/islet-hosts` 检测宿主，按用户选择安装或卸载带应用标记的 hook。缺少宿主不影响应用运行。接入方式见 [README](../README.md#接入-ai-宿主可选)。
-- `crates/islet-hook` 将标准输入中的宿主 JSON 转为事件并发到本地 HTTP 入口。它不等待作答、不输出权限决定；转发失败时写本地诊断日志并以状态码 0 退出。
+- `crates/islet-hook` 默认把状态发到 `/v1/events?source=hook`，转发失败时写本地诊断并静默退出。普通事件不携带提示词、问题正文、模型输出、工具参数或结果。显式启用 `--interact` 后，受支持的提问或审批单独走结构化交互。`--codex-app-server` 提供可选的 stdio JSON-RPC 代理。
 - `integrations/deepseek-harness` 是可选的 DeepSeek Harness Host-only Cordis 插件。它通过带认证的本机 HTTP 入口提交结构化提问/权限请求，并只发送不含用户文本、模型输出、工具参数和工具结果的状态事件。安装与失败语义见[插件说明](../integrations/deepseek-harness/README.md)。
 
 窗口从 Rust 侧读取初始快照，订阅 `islet://snapshot` 接收更新，并以轮询兜底。
@@ -25,6 +25,7 @@ DeepSeek Harness 插件 ──┼→ 本机 HTTP 入口 → 会话状态机 / �
 | 接口 | 用途 | 鉴权 |
 | --- | --- | --- |
 | `GET /v1/health` | 检查应用和协议版本 | 不需要 |
+| `GET /v1/hook-check` | 由 `islet-hook --probe` 检查本机鉴权和协议版本 | Bearer token |
 | `POST /v1/events` | 提交归一化事件 | Bearer token |
 | `GET /v1/snapshot` | 读取当前会话、待处理事件与交互记录的快照 | Bearer token |
 | `POST /v1/reply` | 通过 `{"eventId":"…","answer":…}` 提交答复 | Bearer token |
@@ -57,7 +58,7 @@ DeepSeek Harness 插件 ──┼→ 本机 HTTP 入口 → 会话状态机 / �
 | `v` | 协议版本 `1`；省略或传 `0` 时使用当前版本 |
 | `id` | 事件 ID，可作幂等键；未填写时自动生成 |
 | `ts` | Unix 时间戳，毫秒；小于 `10^12` 的正值按秒处理。省略时用接收时间 |
-| `host` | `claude_code`、`codex`、`workbuddy`、`workbuddy_cli`、`antigravity`、`dsh` 或 `generic`（默认） |
+| `host` | `claude_code`、`codex`、`workbuddy`、`workbuddy_cli`、`antigravity`、`gemini`、`dsh` 或 `generic`（默认） |
 | `surface` | `cli`（默认）、`desktop` 或 `ide` |
 | `sessionId` | 会话 ID；省略时为 `<host>-default` |
 | `title`、`cwd` | 可选的标题与工作目录 |
@@ -66,7 +67,23 @@ DeepSeek Harness 插件 ──┼→ 本机 HTTP 入口 → 会话状态机 / �
 
 事件名：`session.started`、`session.ended`、`prompt.submitted`、`activity.started`、`activity.finished`、`permission.requested`、`question.requested`、`progress.updated`、`turn.completed`、`turn.failed`、`turn.cancelled`、`notice`、`heartbeat`。
 
-`POST /v1/events` 接受单个对象或最多 64 个对象的数组；入口请求体上限为 2 MiB。事件按输入顺序处理；字段格式错误会返回 HTTP 422，但此前处理的事件可能已生效。成功时返回 HTTP 202 和 `results` 数组；普通结果的 `status` 为 `accepted`，重复 ID 为 `duplicate`。
+`POST /v1/events` 接受单个对象或最多 64 个对象的数组；入口请求体上限为 2 MiB。事件按输入顺序处理；整批校验通过后才会应用事件，字段格式错误会返回 HTTP 422。成功时返回 HTTP 202 和 `results` 数组；普通结果的 `status` 为 `accepted`，重复 ID 为 `duplicate`。
+
+### 宿主预检和逐次交互
+
+「接入」在后台读取宿主配置，检查格式、写权限、管理条目、禁用开关和可用的版本信息，并用本机 Hook 程序验证带鉴权的入口。手动测试 Codex CLI 时，应用在临时 HOME 和 CODEX_HOME 内运行 `initialize` 和 `hooks/list`。测试不会复制现有配置、登录账户或信任条目。用户配置中的 `hooks.state` 只提供权限提示，当前命令的信任状态由宿主决定。
+
+原生 Hook 使用 `source=hook`，Codex 代理使用 `source=codex-app-server`。创建交互和调用 `/wait` 必须带相同来源。来源标记用于区分通道，所有通道仍需 Bearer 鉴权。应用在接收和交付前核对通道是否启用。设置中撤销时只取消该来源和宿主尚未交付的交互。通用客户端和 DeepSeek Harness 省略来源参数。
+
+| 输入 | 输出及约束 |
+| --- | --- |
+| Claude Code、WorkBuddy、CodeBuddy 的 `PreToolUse` / `AskUserQuestion` | `hookSpecificOutput.updatedInput` 保留原提问，`answers` 用问题原文作键，多选标签用逗号拼接。仅完整有效的回答可附带 `permissionDecision: allow` |
+| 上述宿主及 Codex 的 `PermissionRequest` | `hookSpecificOutput.decision.behavior` 取 `allow` 或 `deny`，不存储权限规则 |
+| Gemini CLI `BeforeTool`、Antigravity `PreToolUse` | 返回 `decision: allow` 继续正常检查或 `decision: deny` 拒绝，提问工具交给宿主 |
+| Codex `item/commandExecution/requestApproval`、`item/fileChange/requestApproval` | 按 RPC ID 返回 `accept` 或 `decline`，取消时返回 `cancel` |
+| Codex `item/tool/requestUserInput` | 按问题 ID 返回 `answers`，私密问题透传原客户端，取消时返回 RPC 错误 |
+
+原生 Hook 的等待期限是 55 秒，配置的执行超时为 65 秒（Gemini CLI 使用 65000 毫秒）。代理的期限为 5 分钟，最多同时接管 32 个请求，按 `serverRequest/resolved` 和 `turn/completed` 撤销相应等待。已接受的请求在失败后不会转给其他作答方。原生 Hook 与代理均要求逐题明确作答，送达确认表示已经写入宿主通道。宿主终止进程或自身超时后的行为由宿主策略决定。
 
 ### 阻塞式答复
 
@@ -127,4 +144,4 @@ HTTP 请求默认最多等待 120 秒，等待时间限制在 1 至 600 秒。�
 
 ## 窗口与本地数据
 
-灵动岛和桌宠使用透明置顶窗口；设置使用普通窗口。应用偏好与桌宠位置写入 `~/.islet-pet/settings.json`，改写已有宿主配置前将备份放在 `~/.islet-pet/backups/`。hook 转发诊断写入 `~/.islet-pet/logs/hook.log`。Codex 宠物包只读，见 [宠物包格式](pet-format.md)。
+灵动岛和桌宠使用透明置顶窗口；设置使用普通窗口。应用偏好与桌宠位置写入 `~/.islet-pet/settings.json`，改写已有宿主配置前将备份放在 `~/.islet-pet/backups/`。hook 转发诊断写入 `~/.islet-pet/logs/hook.log`。桌宠包只读存放在应用自己的 `~/.islet-pet/pets/`，见 [宠物包格式](pet-format.md)。

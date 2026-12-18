@@ -1,15 +1,24 @@
 //! Frontend-facing host descriptors and installation commands.
 
+pub mod codex_probe;
 use crate::settings::host_home;
+use crate::state::AppState;
 use islet_core::HostId;
-use islet_hosts::{HostDescriptor, HostError};
+use islet_hosts::{HostDescriptor, HostError, HostKey, Preflight};
 use serde::Serialize;
 use serde_json::Value;
+use std::{
+    path::PathBuf,
+    process::{Command, Stdio},
+    time::{Duration, Instant},
+};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HostCapabilities {
     pub answer: bool,
+    pub approval: bool,
+    pub tool_gate: bool,
     pub notify: bool,
     pub observe: bool,
 }
@@ -27,82 +36,28 @@ pub struct HostView {
     pub note: Option<String>,
     pub events: Vec<String>,
     pub capabilities: HostCapabilities,
-}
-
-fn events_for(id: &str) -> Vec<String> {
-    let events: &[&str] = match id {
-        "claude_code" | "codex" => &[
-            "SessionStart",
-            "UserPromptSubmit",
-            "PreToolUse",
-            "PermissionRequest",
-            "PostToolUse",
-            "Stop",
-            "SessionEnd",
-        ],
-        "workbuddy" => &[
-            "SessionStart",
-            "SessionEnd",
-            "PreToolUse",
-            "PostToolUse",
-            "UserPromptSubmit",
-            "Stop",
-            "PreCompact",
-        ],
-        "workbuddy_cli" => &[
-            "SessionStart",
-            "SessionEnd",
-            "PreToolUse",
-            "PostToolUse",
-            "UserPromptSubmit",
-            "Stop",
-            "Notification",
-        ],
-        "antigravity" => &["SessionStart", "PostToolUse", "PostInvocation", "Stop"],
-        "dsh" => &[
-            "session/event",
-            "approval/request",
-            "user-questions/request",
-        ],
-        _ => &[],
-    };
-    events.iter().map(|event| (*event).to_string()).collect()
+    pub interactive: bool,
+    pub preflight: Preflight,
+    pub last_seen: Option<i64>,
+    pub probe_ok: bool,
 }
 
 fn capabilities_for(id: &str, installed: bool) -> HostCapabilities {
     match id {
         "dsh" => HostCapabilities {
             answer: installed,
+            approval: installed,
+            tool_gate: false,
             notify: false,
             observe: installed,
         },
         _ => HostCapabilities {
-            answer: false,
+            answer: matches!(id, "claude_code" | "workbuddy" | "workbuddy_cli"),
+            approval: matches!(id, "codex" | "claude_code" | "workbuddy" | "workbuddy_cli"),
+            tool_gate: matches!(id, "gemini" | "antigravity"),
             notify: true,
             observe: true,
         },
-    }
-}
-
-fn normalize_status(raw: &HostDescriptor) -> String {
-    if !raw.detected {
-        return "not_detected".to_string();
-    }
-    if raw.id == "dsh" {
-        return if raw.installed {
-            "needs_review".to_string()
-        } else {
-            "unsupported".to_string()
-        };
-    }
-    if raw.installed && matches!(raw.id.as_str(), "workbuddy" | "workbuddy_cli") {
-        return "needs_review".to_string();
-    }
-    match raw.status.as_str() {
-        "connected" => "connected".to_string(),
-        "not_connected" | "not_installed" => "not_installed".to_string(),
-        "error" => "error".to_string(),
-        other => other.to_string(),
     }
 }
 
@@ -122,23 +77,53 @@ fn note_for(raw: &HostDescriptor) -> Option<String> {
                     .to_string(),
             )
         }),
-        "codex" => Some("只写 hooks.json，不修改 config.toml 的 notify。".to_string()),
-        "workbuddy" => Some("写入后可能需要在 WorkBuddy hooks 面板确认，重载后生效。".to_string()),
+        "codex" => Some("请在 /hooks 审核并信任条目。原生 Hook 支持逐次审批，结构化提问需接入 app-server。".to_string()),
+        "workbuddy" => Some("请在 WorkBuddy 的 Hook 面板确认后重载。逐次交互需宿主支持 PermissionRequest 和 updatedInput。".to_string()),
         "workbuddy_cli" => {
-            Some("外部修改需在 CLI/hooks 面板审核；Beta 功能，需 v1.16+。".to_string())
+            Some("在 /hooks 面板审核。Hook 需 v1.16+，交互需支持 PermissionRequest 和 updatedInput 的版本。".to_string())
         }
+        "gemini" => Some("在 /hooks 确认已加载。逐次确认适用于 BeforeTool，宿主仍会检查权限。".into()),
         "antigravity" => {
-            Some("仅观测，不接管权限审批；CLI 不读取 antigravity-cli/settings.json。".to_string())
+            Some("可逐次确认工具调用。允许后仍需通过宿主权限检查。".to_string())
         }
         _ => raw.note.clone(),
     }
 }
 
-fn view(raw: HostDescriptor) -> HostView {
-    let status = normalize_status(&raw);
+fn view(
+    raw: HostDescriptor,
+    preflight: Preflight,
+    last_seen: Option<i64>,
+    probe_ok: bool,
+) -> HostView {
+    let status = if !raw.detected {
+        "not_detected"
+    } else if preflight.issue.is_some() || raw.status == "error" {
+        "error"
+    } else if !raw.installed {
+        if raw.id == "dsh" {
+            "unsupported"
+        } else {
+            "not_installed"
+        }
+    } else if last_seen.is_some() && (raw.id == "dsh" || probe_ok && preflight.current) {
+        "connected"
+    } else {
+        "needs_review"
+    }
+    .to_owned();
+    let events = if raw.id == "dsh" {
+        vec![
+            "session/event",
+            "approval/request",
+            "user-questions/request",
+        ]
+    } else {
+        preflight.events.clone()
+    };
     HostView {
         capabilities: capabilities_for(&raw.id, raw.installed),
-        events: events_for(&raw.id),
+        events: events.into_iter().map(String::from).collect(),
         note: note_for(&raw),
         id: raw.id,
         name: raw.name,
@@ -146,18 +131,95 @@ fn view(raw: HostDescriptor) -> HostView {
         detected: raw.detected,
         installed: raw.installed,
         config_path: raw.config_path,
+        interactive: raw.interactive,
+        preflight,
+        last_seen,
+        probe_ok,
         status,
     }
 }
 
-pub fn list() -> Vec<HostView> {
-    islet_hosts::detect_all(&host_home(), "")
+// Only start the bundled shim, never a command read from a host config.
+fn probe() -> bool {
+    let Ok(path) = shim_path() else { return false };
+    let Ok(mut child) = Command::new(path)
+        .arg("--probe")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return false;
+    };
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                return status.success()
+                    && child
+                        .wait_with_output()
+                        .is_ok_and(|out| out.stdout == b"islet-hook-v1\n")
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(15)),
+            Err(_) => break,
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    false
+}
+
+#[cfg(target_os = "macos")]
+fn desktop_version(id: &str) -> Option<String> {
+    if std::env::var_os("ISLET_PET_HOSTS_HOME").is_some() {
+        return None;
+    }
+    let app = match id {
+        "codex" => "Codex",
+        "claude_code" => "Claude",
+        "workbuddy" => "WorkBuddy",
+        "antigravity" => "Antigravity",
+        "dsh" => "DeepSeek Harness",
+        _ => return None,
+    };
+    let info =
+        plist::Value::from_file(format!("/Applications/{app}.app/Contents/Info.plist")).ok()?;
+    let version = info
+        .as_dictionary()?
+        .get("CFBundleShortVersionString")?
+        .as_string()?;
+    Some(format!("桌面版 {version}"))
+}
+
+pub fn list(state: &AppState) -> Vec<HostView> {
+    let home = host_home();
+    let shim = shim_command().unwrap_or_default();
+    let probe_ok = !shim.is_empty() && probe();
+    let activity = state.host_activity.lock().unwrap().clone();
+    islet_hosts::detect_all(&home, &shim)
         .into_iter()
-        .map(view)
+        .map(|raw| {
+            let mut report = islet_hosts::preflight(&home, &raw, &shim);
+            #[cfg(target_os = "macos")]
+            if report.version.is_none() {
+                report.version = desktop_version(&raw.id);
+            }
+            let seen = raw
+                .id
+                .as_str()
+                .into_host_id()
+                .and_then(|id| activity.get(&id).copied());
+            view(raw, report, seen, probe_ok)
+        })
         .collect()
 }
 
-pub fn set_enabled(host_id: &str, enabled: bool) -> Result<HostView, String> {
+pub fn set_enabled(
+    state: &AppState,
+    host_id: &str,
+    enabled: bool,
+    interactive: bool,
+) -> Result<HostView, String> {
     let id: HostId = serde_json::from_value(Value::String(host_id.to_string()))
         .map_err(|_| format!("未知宿主：{host_id}"))?;
     if id == HostId::Generic {
@@ -176,9 +238,16 @@ pub fn set_enabled(host_id: &str, enabled: bool) -> Result<HostView, String> {
     } else {
         String::new()
     };
-    islet_hosts::set_enabled(&home, id, enabled, &command, &backup_root)
+    if enabled && !probe() {
+        return Err("Hook 连通性检查失败，请检查本地入口或重新构建应用".into());
+    }
+    islet_hosts::set_mode(&home, id, enabled, interactive, &command, &backup_root)
         .map_err(host_error_message)?;
-    list()
+    if !interactive {
+        state.revoke_source(id, islet_core::InteractionSource::Hook);
+    }
+    state.host_activity.lock().unwrap().remove(&id);
+    list(state)
         .into_iter()
         .find(|host| host.id == host_id)
         .ok_or_else(|| "安装后未能重新检测到该宿主".to_string())
@@ -189,14 +258,26 @@ fn host_error_message(error: HostError) -> String {
         HostError::NotDetected { host } => {
             format!("未检测到 {host}，无法写入 hook。请先安装并启动一次宿主。")
         }
-        other => other.to_string(),
+        HostError::Io { path, source } => {
+            format!("无法访问配置文件 {}（{source}）", path.display())
+        }
+        HostError::InvalidJson { .. } => "配置 JSON 无法解析，请修复后重新检测".to_owned(),
+        HostError::InvalidConfig { message, .. }
+        | HostError::Unsupported { message, .. }
+        | HostError::InvalidArgument(message) => message,
+        HostError::UnknownHost(_) => "未知宿主".to_owned(),
     }
 }
 
-pub fn shim_command() -> Result<String, String> {
+fn shim_path() -> Result<PathBuf, String> {
     if let Ok(value) = std::env::var("ISLET_PET_HOOK") {
         if !value.trim().is_empty() {
-            return Ok(value);
+            let path = PathBuf::from(value.trim().trim_matches(['\'', '"']));
+            return path
+                .is_absolute()
+                .then_some(path)
+                .filter(|path| path.is_file())
+                .ok_or_else(|| "ISLET_PET_HOOK 需要指向程序的绝对路径".to_string());
         }
     }
     // A mount inside an AppImage disappears when the app exits. Never store
@@ -215,6 +296,21 @@ pub fn shim_command() -> Result<String, String> {
         .ok_or_else(|| {
             "未找到同目录的 islet-hook；请构建 hook，或使用包含 hook 的应用包。".to_string()
         })?;
+    Ok(path)
+}
+
+pub fn shim_command() -> Result<String, String> {
+    let path = shim_path()?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if !path
+            .metadata()
+            .is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
+        {
+            return Err("islet-hook 缺少执行权限".into());
+        }
+    }
     let display = path
         .to_str()
         .ok_or_else(|| "hook 路径不是有效的 UTF-8。".to_string())?;
@@ -248,6 +344,7 @@ mod tests {
             surfaces: vec!["desktop".to_string()],
             detected: true,
             installed,
+            interactive: false,
             config_path: None,
             status: if installed {
                 "connected"
@@ -263,7 +360,7 @@ mod tests {
     fn dsh_uses_its_full_name_and_only_advertises_installed_capabilities() {
         assert_eq!(HostId::Dsh.label(), "DeepSeek Harness");
         assert_eq!(
-            events_for("dsh"),
+            view(dsh(true), Preflight::default(), None, true).events,
             vec![
                 "session/event",
                 "approval/request",
@@ -278,7 +375,7 @@ mod tests {
 
     #[test]
     fn dsh_requires_host_review_after_the_plugin_manifest_appears() {
-        let present = view(dsh(true));
+        let present = view(dsh(true), Preflight::default(), None, true);
         assert_eq!(present.status, "needs_review");
         assert_eq!(present.name, "DeepSeek Harness");
         assert!(present.capabilities.answer && present.capabilities.observe);
@@ -287,7 +384,7 @@ mod tests {
         assert!(note.contains("不会改写"));
         assert!(note.contains("DeepSeek Harness"));
 
-        let absent = view(dsh(false));
+        let absent = view(dsh(false), Preflight::default(), None, true);
         assert_eq!(absent.status, "unsupported");
         assert!(!absent.capabilities.answer && !absent.capabilities.observe);
         assert!(absent.note.unwrap_or_default().contains("dsh plugin"));

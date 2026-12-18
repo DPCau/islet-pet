@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { UnlistenFn } from "@tauri-apps/api/event";
-import { api, isTauri } from "../lib/api";
-import { drawNori } from "../lib/nori";
+import { api, isTauri, nativeMacWindows } from "../lib/api";
+import { DEFAULT_PET, drawBuiltinPet } from "../lib/builtinPets";
 import { spriteCell } from "../lib/petSprites";
 import { useSettings } from "../lib/useSettings";
 import { useSnapshot } from "../lib/useSnapshot";
@@ -16,7 +16,7 @@ const MOOD_LABEL: Record<PetMood, string> = {
   failed: "沮丧",
 };
 
-function NoriCanvas({ mood, reducedMotion }: { mood: PetMood; reducedMotion: boolean }) {
+function BuiltinCanvas({ id, mood, reducedMotion }: { id: string; mood: PetMood; reducedMotion: boolean }) {
   const ref = useRef<HTMLCanvasElement>(null);
   const moodRef = useRef(mood);
   moodRef.current = mood;
@@ -32,12 +32,12 @@ function NoriCanvas({ mood, reducedMotion }: { mood: PetMood; reducedMotion: boo
     let raf = 0;
     const start = performance.now();
     const frame = (now: number) => {
-      drawNori(ctx, 240, 260, (now - start) / 1000, moodRef.current, reducedMotion);
+      drawBuiltinPet(id, ctx, 240, 260, (now - start) / 1000, moodRef.current, reducedMotion);
       raf = requestAnimationFrame(frame);
     };
     raf = requestAnimationFrame(frame);
     return () => cancelAnimationFrame(raf);
-  }, [reducedMotion]);
+  }, [id, reducedMotion]);
 
   return <canvas ref={ref} className="pet-canvas" />;
 }
@@ -130,13 +130,13 @@ export function Pet() {
 
   const pack =
     packs.find((candidate) => candidate.id === settings.petId) ??
-    packs.find((candidate) => candidate.id === "nori");
+    packs.find((candidate) => candidate.id === DEFAULT_PET);
 
   useEffect(() => {
     let disposed = false;
     setImage(null);
     setImageError(false);
-    if (!pack || pack.source !== "codex") return;
+    if (!pack || pack.source !== "pack") return;
     api
       .petImage(pack.id)
       .then((loaded) => {
@@ -151,7 +151,7 @@ export function Pet() {
   }, [pack?.id, pack?.source]);
 
   useEffect(() => {
-    if (!isTauri()) return;
+    if (!isTauri() || nativeMacWindows()) return;
     const windowHandle = getCurrentWindow();
     let unlisten: UnlistenFn | undefined;
     let timer: number | undefined;
@@ -178,6 +178,15 @@ export function Pet() {
     };
   }, []);
 
+  const native = nativeMacWindows();
+  const [fit, setFit] = useState(1);
+  useEffect(() => {
+    if (!native) return;
+    const resize = () => setFit(Math.min(window.innerWidth / 240, window.innerHeight / 320));
+    resize();
+    window.addEventListener("resize", resize);
+    return () => window.removeEventListener("resize", resize);
+  }, [native]);
   const mood = snapshot.pet.mood;
   const bubble = snapshot.pet.bubble;
   const reduced =
@@ -193,24 +202,29 @@ export function Pet() {
 
   return (
     <div className="pet-window">
-      {bubble && (
-        <div className={`pet-bubble ${mood === "waiting" ? "waiting" : ""}`}>{bubble}</div>
-      )}
       <div
-        className="pet-stage"
-        style={{ transform: `scale(${settings.petScale})`, transformOrigin: "bottom center" }}
+        className={native ? "native-pet-content" : "legacy-pet-content"}
+        style={native ? { zoom: fit } : undefined}
       >
-        <div onPointerDown={drag} onDoubleClick={() => void api.openSettings()}>
-          {pack?.source === "codex" && image && !imageError ? (
-            <SpriteCanvas image={image} mood={mood} reducedMotion={reduced} onError={handleImageError} />
-          ) : (
-            <NoriCanvas mood={mood} reducedMotion={reduced} />
-          )}
-        </div>
-        <div className="pet-mood-pill">
-          <i style={{ background: moodColor(mood) }} />
-          {MOOD_LABEL[mood]}
-          {snapshot.pet.host ? ` · ${snapshot.pet.host}` : ""}
+        {bubble && (
+          <div className={`pet-bubble ${mood === "waiting" ? "waiting" : ""}`}>{bubble}</div>
+        )}
+        <div
+          className="pet-stage"
+          style={native ? undefined : { transform: `scale(${settings.petScale})`, transformOrigin: "bottom center" }}
+        >
+          <div onPointerDown={drag} onDoubleClick={() => void api.openSettings()}>
+            {pack?.source === "pack" && image && !imageError ? (
+              <SpriteCanvas image={image} mood={mood} reducedMotion={reduced} onError={handleImageError} />
+            ) : (
+              <BuiltinCanvas id={pack?.source === "builtin" ? pack.id : DEFAULT_PET} mood={mood} reducedMotion={reduced} />
+            )}
+          </div>
+          <div className="pet-mood-pill">
+            <i style={{ background: moodColor(mood) }} />
+            {MOOD_LABEL[mood]}
+            {snapshot.pet.host ? ` · ${snapshot.pet.host}` : ""}
+          </div>
         </div>
       </div>
     </div>

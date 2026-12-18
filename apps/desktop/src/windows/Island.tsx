@@ -1,17 +1,23 @@
+/// <reference types="vite/client" />
+import { listen } from "@tauri-apps/api/event";
+import type { BoardHandoff } from "../lib/types";
 import { useEffect, useRef, useState } from "react";
-import { api } from "../lib/api";
+import { api, isTauri, nativeMacWindows, onIslandPresentation } from "../lib/api";
 import { latestResolvedInteraction, pendingInteractions } from "../lib/interactionDraft";
 import { HOST_LABEL } from "../lib/hostLabels";
+import { useSettings } from "../lib/useSettings";
 import { useSnapshot } from "../lib/useSnapshot";
 import type {
   ActivityItem,
   Interaction,
   InteractionAnswer,
+  IslandPresentation,
+  IslandStatus,
   PendingPrompt,
   Session,
   SessionStatus,
 } from "../lib/types";
-import { InteractionCard } from "../components/InteractionCard";
+import { InteractionCard, type SavedInteractionDraft } from "../components/InteractionCard";
 import {
   ChatIcon,
   ChevronDown,
@@ -26,6 +32,10 @@ const SURFACE_LABEL: Record<string, string> = {
   desktop: "Desktop",
   ide: "IDE",
 };
+
+const requestKey = (host: string, session: string, id: string, created: number) =>
+  JSON.stringify([host, session, id, created]);
+const EMPTY_LEGACY_DRAFT = { other: "", multi: [] as string[], board: [] as string[] };
 
 const STATUS_LABEL: Record<SessionStatus, string> = {
   idle: "空闲",
@@ -74,22 +84,155 @@ function progressText(session: Session): string | null {
   return `${Math.round(session.progress * 100)}%`;
 }
 
+const INITIAL_PRESENTATION: IslandPresentation = {
+  revision: 0,
+  motion: "off",
+  attached: false,
+  headerHeight: 0,
+  cameraLeft: 0,
+  cameraRight: 0,
+};
+
+const AGENT_ICONS = import.meta.glob<string>("../assets/agent-icons/*.png", {
+  eager: true,
+  query: "?url",
+  import: "default",
+});
+
+function CollapsedIsland({ status, hidden, onExpand }: {
+  status?: IslandStatus;
+  hidden: boolean;
+  onExpand: () => void;
+}) {
+  const { settings } = useSettings();
+  const both = Boolean(status?.work && status?.pending);
+  const seen = useRef<string[]>([]);
+  const [cycle, setCycle] = useState({ start: 0, work: false });
+  useEffect(() => {
+    const ids = status?.pendingIds.map((id) => JSON.stringify(id)) ?? [];
+    if (ids.some((id) => !seen.current.includes(id))) {
+      setCycle({ start: performance.now(), work: false });
+    }
+    seen.current = ids;
+  }, [status?.pendingIds]);
+  useEffect(() => {
+    if (!both) {
+      if (cycle.start || cycle.work) setCycle({ start: 0, work: false });
+      return;
+    }
+    if (!cycle.start) {
+      setCycle({ start: performance.now(), work: false });
+      return;
+    }
+    const remaining = settings.islandRotationSeconds * 1000 - (performance.now() - cycle.start);
+    const timer = window.setTimeout(() => setCycle({ start: performance.now(), work: !cycle.work }), Math.max(0, remaining));
+    return () => window.clearTimeout(timer);
+  }, [both, cycle, settings.islandRotationSeconds]);
+
+  const showingWork = Boolean(status?.work && (cycle.work || !status.pending));
+  const group = showingWork ? status?.work : status?.pending ?? status?.fallback;
+  const hosts = settings.islandShowAgentIcons
+    ? (group?.hosts ?? []).filter((host) => settings.islandIconHosts.includes(host))
+    : [];
+  const label = group?.label ?? "待命中";
+  const meta = group?.meta ?? "⌄";
+  const pendingDot = showingWork && Boolean(status?.pending);
+  return (
+    <div className="island-window" hidden={hidden} data-motion={settings.islandMotion}>
+      <button type="button" className="island-collapsed" onClick={onExpand}
+        aria-label={["展开灵动岛", label, pendingDot && "有待处理请求"].filter(Boolean).join("，")}>
+        <span className="island-collapsed-status" key={label} data-motion={settings.islandMotion}>
+          {hosts.length > 0 && (
+            <span className="island-agent-icons">
+              {hosts.map((host) => (
+                <img key={host} alt={HOST_LABEL[host]} src={AGENT_ICONS["../assets/agent-icons/" + host + ".png"] ?? AGENT_ICONS["../assets/agent-icons/generic.png"]} width={16} height={16} />
+              ))}
+            </span>
+          )}
+          <span className="island-collapsed-label">
+            {label}
+            {pendingDot && <span className="island-pending-dot" aria-hidden="true" />}
+          </span>
+        </span>
+        <span className="island-meta">{meta === "⌄" ? <ChevronDown className="island-chevron" /> : meta}</span>
+      </button>
+    </div>
+  );
+}
+
 export function Island() {
-  const { snapshot, ready, error } = useSnapshot();
-  const [expanded, setExpanded] = useState(false);
+  const { snapshot, error } = useSnapshot();
+  const native = nativeMacWindows();
+  const [expanded, setExpanded] = useState(native);
+  const [presentation, setPresentation] = useState(INITIAL_PRESENTATION);
+  const menuHeader = native && presentation.headerHeight > 0;
+
+  useEffect(() => {
+    if (!native) return;
+    let disposed = false;
+    const receive = (next: IslandPresentation) => {
+      if (!disposed) setPresentation((previous) => next.revision >= previous.revision ? next : previous);
+    };
+    const subscription = onIslandPresentation(receive);
+    void subscription.catch(() => undefined).then(() => api.islandPresentation()).then(receive).catch(() => undefined);
+    return () => {
+      disposed = true;
+      void subscription.then((unlisten) => unlisten()).catch(() => undefined);
+    };
+  }, [native]);
+  const collapse = () => {
+    setHandoff(null);
+    if (native) void api.hideIsland().catch((error) => showToast(String(error)));
+    else setExpanded(false);
+  };
   const [busy, setBusy] = useState<string | null>(null);
-  const [other, setOther] = useState("");
-  const [multi, setMulti] = useState<string[]>([]);
+  const [handoff, setHandoff] = useState<BoardHandoff | null>(null);
+  const [interactionDrafts, setInteractionDrafts] = useState<Record<string, SavedInteractionDraft>>({});
+  const [legacyDrafts, setLegacyDrafts] = useState<Record<string, typeof EMPTY_LEGACY_DRAFT>>({});
+  useEffect(() => {
+    if (!isTauri()) return;
+    let disposed = false;
+    const receive = () => {
+      if (disposed) return;
+      void api.takeBoardHandoff().then((value) => {
+        if (value && !disposed) setHandoff(value);
+      }).catch(() => undefined);
+    };
+    const sub = listen("islet://board-handoff", receive);
+    void sub.then(receive).catch(() => undefined);
+    return () => { disposed = true; void sub.then((dispose) => dispose()).catch(() => undefined); };
+  }, []);
   const [toast, setToast] = useState<string | null>(null);
   const [interactionBusy, setInteractionBusy] = useState(false);
   const panelRef = useRef<HTMLDivElement>(null);
-  const autoOpened = useRef(false);
   const toastTimer = useRef<number | undefined>(undefined);
 
   const active = snapshot.sessions[0];
-  const pending = active?.pending;
+  const handoffKey = handoff ? requestKey(handoff.host, handoff.sessionId, handoff.id, handoff.createdAt) : "";
+  const sessionPromptKey = (session: Session) => session.pending
+    ? requestKey(session.host, session.id, session.pending.eventId, session.pending.createdAt) : "";
+  const interactionKey = (request: Interaction) => requestKey(request.host, request.sessionId, request.id, request.createdAt);
+  const handoffSession = handoff && !handoff.structured && snapshot.sessions.find((session) =>
+    !session.ended && sessionPromptKey(session) === handoffKey);
+  const pendingSession = handoffSession || snapshot.sessions.find((session) => !session.ended && session.pending);
+  const pending = pendingSession?.pending;
+  const replyable = !!pending && !!snapshot.replyablePrompts?.includes(pending.eventId);
   const queuedInteractions = pendingInteractions(snapshot.interactions);
-  const pendingInteraction = queuedInteractions[0];
+  const pendingInteraction = queuedInteractions.find((request) => handoff?.structured &&
+    interactionKey(request) === handoffKey) ?? (handoffSession ? undefined : queuedInteractions[0]);
+  const activeInteractionKey = pendingInteraction ? interactionKey(pendingInteraction) : "";
+  const activePromptKey = pendingSession ? sessionPromptKey(pendingSession) : "";
+  const { other, multi, board } = legacyDrafts[activePromptKey] ?? EMPTY_LEGACY_DRAFT;
+  const changeLegacy = (update: (draft: typeof EMPTY_LEGACY_DRAFT) => typeof EMPTY_LEGACY_DRAFT) =>
+    setLegacyDrafts((current) => ({ ...current, [activePromptKey]: update(current[activePromptKey] ?? EMPTY_LEGACY_DRAFT) }));
+  useEffect(() => {
+    const keep = <T,>(current: Record<string, T>, keys: Set<string>) => {
+      const entries = Object.entries(current).filter(([key]) => keys.has(key));
+      return entries.length === Object.keys(current).length ? current : Object.fromEntries(entries);
+    };
+    setInteractionDrafts((current) => keep(current, new Set(queuedInteractions.map(interactionKey))));
+    setLegacyDrafts((current) => keep(current, new Set(snapshot.sessions.filter((s) => !s.ended).map(sessionPromptKey))));
+  }, [snapshot]);
   const resolvedInteraction = latestResolvedInteraction(snapshot.interactions);
   const interactionSession = (interaction?: Interaction) =>
     interaction
@@ -99,7 +242,7 @@ export function Island() {
         )
       : undefined;
   const pendingInteractionSession = interactionSession(pendingInteraction);
-  const headerSession = pendingInteraction ? pendingInteractionSession ?? active : active;
+  const headerSession = pendingInteraction ? pendingInteractionSession ?? active : pendingSession ?? active;
   const focusedHost = pendingInteraction ? pendingInteraction.host : headerSession?.host;
   const orb = statusClass(active);
 
@@ -109,22 +252,19 @@ export function Island() {
     toastTimer.current = window.setTimeout(() => setToast(null), 2800);
   };
 
+  const handingOffLegacy = !!handoffSession;
   useEffect(() => {
-    if (!ready) return;
-    if (
-      !autoOpened.current &&
-      (snapshot.sessions.some((s) => s.pending) ||
-        (snapshot.interactions ?? []).some((interaction) => interaction.state === "pending"))
-    ) {
-      autoOpened.current = true;
-      setExpanded(true);
-    }
-  }, [ready, snapshot]);
-
-  useEffect(() => {
-    setMulti([]);
-    setOther("");
-  }, [pending?.eventId]);
+    if (!handingOffLegacy || !handoff) return;
+    const incoming = handoff.selections[0]?.selected ?? [];
+    if (incoming.length) changeLegacy((draft) => !draft.other && !draft.multi.length && pending?.multiSelect
+      ? { ...draft, multi: incoming } : { ...draft, board: incoming });
+    const frame = requestAnimationFrame(() => {
+      const input = panelRef.current?.querySelector<HTMLInputElement>(".prompt-other input");
+      input?.scrollIntoView({ block: "nearest" });
+      input?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [handoff, handingOffLegacy]);
 
   useEffect(() => {
     if (!expanded) {
@@ -133,21 +273,36 @@ export function Island() {
     }
     const el = panelRef.current;
     if (!el) return;
+    const header = el.querySelector(".island-header");
+    const footer = el.querySelector(".island-footer");
+    const content = el.querySelector(".island-body-content");
+    if (!header || !footer || !content) return;
+    let lastHeight = 0;
     const apply = () => {
-      const height = Math.ceil(el.getBoundingClientRect().height + 12);
-      void api.islandSize(400, Math.max(140, height)).catch(() => undefined);
+      const height = native
+        ? [header, content, footer].reduce((total, section) => total + section.getBoundingClientRect().height, 0)
+        : el.offsetHeight + 12;
+      const desiredHeight = Math.max(140, Math.ceil(height));
+      if (desiredHeight !== lastHeight) {
+        lastHeight = desiredHeight;
+        void api.islandSize(400, desiredHeight).catch(() => undefined);
+      }
     };
     apply();
     const ro = new ResizeObserver(apply);
-    ro.observe(el);
+    if (native) {
+      [header, content, footer].forEach((section) => ro.observe(section));
+    } else {
+      ro.observe(el);
+    }
     return () => ro.disconnect();
-  }, [expanded]);
+  }, [expanded, native]);
 
   useEffect(() => {
-    if (expanded && snapshot.unread > 0) {
+    if (!native && expanded && snapshot.unread > 0) {
       void api.markRead().catch(() => undefined);
     }
-  }, [expanded, snapshot.unread]);
+  }, [expanded, native, snapshot.unread]);
 
   const expand = () => {
     setExpanded(true);
@@ -156,9 +311,8 @@ export function Island() {
   const answer = async (prompt: PendingPrompt, value: unknown) => {
     setBusy(prompt.eventId);
     try {
-      await api.answer(prompt.eventId, value);
-      setOther("");
-      setMulti([]);
+      if (!await api.answer(prompt.eventId, value)) throw new Error("这项请求已结束或无法回传");
+      changeLegacy(() => EMPTY_LEGACY_DRAFT);
     } catch (e) {
       showToast(String(e));
     } finally {
@@ -172,9 +326,8 @@ export function Island() {
       return;
     }
     if (prompt.multiSelect) {
-      setMulti((prev) =>
-        prev.includes(label) ? prev.filter((item) => item !== label) : [...prev, label],
-      );
+      changeLegacy((draft) => ({ ...draft, multi: draft.multi.includes(label)
+        ? draft.multi.filter((item) => item !== label) : [...draft.multi, label] }));
       return;
     }
     void answer(prompt, { answer: value ?? label });
@@ -203,292 +356,295 @@ export function Island() {
     }
   };
 
-  const collapseText = !active
-    ? "待命中"
-    : pendingInteraction
-      ? pendingInteraction.kind === "question"
-        ? "等你回答"
-        : "等你授权"
-      : pending
-      ? pending.kind === "question.requested"
-        ? "等你回答"
-        : "等你授权"
-      : STATUS_LABEL[active.status];
-
-  if (!expanded) {
-    return (
-      <div className="island-window">
-        <button
-          type="button"
-          className="island-collapsed"
-          onClick={expand}
-          aria-label="展开 Islet Pet 灵动岛"
-        >
-          <span className={`status-orb ${orb}`} />
-          <span className="island-title">
-            <span className="island-host">
-              {focusedHost ? HOST_LABEL[focusedHost] : "ISLET"}
-            </span>
-            <span className="island-state">{collapseText}</span>
-          </span>
-          <span className="island-meta">
-            {active?.status === "working" && active.progress != null && (
-              <span className="mini-progress" aria-hidden>
-                <i style={{ width: `${Math.round(active.progress * 100)}%` }} />
-              </span>
-            )}
-            {snapshot.unread > 0 && (
-              <span className="unread-dot">{snapshot.unread > 9 ? "9+" : snapshot.unread}</span>
-            )}
-            <ChevronDown className="island-chevron" />
-          </span>
-        </button>
-      </div>
-    );
-  }
+  const collapseText = pendingInteraction || pending ? "待处理" : active ? STATUS_LABEL[active.status] : "待命中";
 
   const progress = active ? progressText(active) : null;
   const showIndeterminate = active?.status === "working" && active.progress == null;
 
   return (
-    <div className="island-window">
-      <div className="island-panel" ref={panelRef}>
-        <div className="island-header">
-          <span className={`status-orb ${orb}`} />
-          <div className="island-header-main">
-            <div className="island-header-title">
-              {headerSession
-                ? headerSession.title || headerSession.activity || "AI 会话"
-                : "Islet Pet"}
+    <>
+      {!native && <CollapsedIsland status={snapshot.islandStatus} hidden={expanded} onExpand={expand} />}
+      <div className={native ? "island-window native-island" : "island-window"}
+        hidden={!expanded}
+        data-motion={native ? presentation.motion : undefined}
+        data-attached={native && presentation.attached ? "true" : undefined}>
+        <div className="island-panel" ref={panelRef}>
+          {menuHeader && (
+            <div className="island-menu-header" style={{
+              height: presentation.headerHeight,
+              gridTemplateColumns: [presentation.cameraLeft + "px", (presentation.cameraRight - presentation.cameraLeft) + "px", "minmax(0, 1fr)"].join(" "),
+            }}>
+              <span className="island-menu-status" title={headerSession?.title}>
+                {focusedHost ? HOST_LABEL[focusedHost] : collapseText}
+              </span>
+              <span aria-hidden="true" />
+              <button type="button" className="icon-btn" onClick={collapse} aria-label="收起">
+                <ChevronUp />
+              </button>
             </div>
-            <div className="island-header-sub">
-              {headerSession ? (
-                <>
-                  <span className="host-chip">{HOST_LABEL[headerSession.host]}</span>
-                  <span>{SURFACE_LABEL[headerSession.surface] ?? headerSession.surface}</span>
-                  <span>·</span>
-                  <span>{STATUS_LABEL[headerSession.status]}</span>
-                </>
+          )}
+          <div className="island-header">
+            <span className={`status-orb ${orb}`} />
+            <div className="island-header-main">
+              <div className="island-header-title">
+                {headerSession
+                  ? headerSession.title || headerSession.activity || "AI 会话"
+                  : "Islet Pet"}
+              </div>
+              <div className="island-header-sub">
+                {headerSession ? (
+                  <>
+                    <span className="host-chip">{HOST_LABEL[headerSession.host]}</span>
+                    <span>{SURFACE_LABEL[headerSession.surface] ?? headerSession.surface}</span>
+                    <span>·</span>
+                    <span>{STATUS_LABEL[headerSession.status]}</span>
+                  </>
+                ) : (
+                  <span>兼容但不依赖任何 AI 宿主</span>
+                )}
+              </div>
+            </div>
+            {!menuHeader && <button type="button" className="icon-btn" onClick={collapse} aria-label="收起">
+              <ChevronUp />
+            </button>}
+          </div>
+
+          <div className="island-body">
+            <div className="island-body-content">
+              {pendingInteraction ? (
+                <InteractionCard
+                  key={activeInteractionKey}
+                  interaction={pendingInteraction}
+                  handoff={handoff?.structured && handoffKey === activeInteractionKey ? handoff : null}
+                  savedDraft={interactionDrafts[activeInteractionKey]}
+                  onDraftChange={(draft) => setInteractionDrafts((current) => ({ ...current, [activeInteractionKey]: draft }))}
+                  session={pendingInteractionSession}
+                  queueCount={queuedInteractions.length - 1}
+                  busy={interactionBusy}
+                  onSubmit={(answer) => void answerInteraction(answer)}
+                  onError={showToast}
+                />
+              ) : pending ? (
+                <div className="prompt-card" role="alertdialog" aria-label={pending.title}>
+                  <div className="prompt-eyebrow">
+                    {pending.kind === "question.requested" ? <ChatIcon /> : <ShieldIcon />}
+                    {pending.kind === "question.requested" ? "需要你的回答" : "请求你的授权"}
+                  </div>
+                  <div className="prompt-question">{pending.question}</div>
+                  {!replyable && (
+                    <div className="prompt-options">
+                      {pending.kind === "question.requested" && pending.options.map((option, index) => (
+                        <div key={index} className="prompt-option">
+                          <span className="prompt-option-label">{option.label}</span>
+                          {option.description && <span className="prompt-option-desc">{option.description}</span>}
+                        </div>
+                      ))}
+                      <button type="button" className="ghost-btn primary"
+                        onClick={() => void api.openPromptSource(pending.eventId).catch((error) => showToast(String(error)))}>
+                        打开{pendingSession?.host && pendingSession.host !== "generic" ? HOST_LABEL[pendingSession.host] : "来源应用"}
+                      </button>
+                    </div>
+                  )}
+                  {replyable && <>
+                  {board.length > 0 && <div className="interaction-note">
+                    <p>板端选择：{board.join("、")}</p>
+                    <button type="button" className="ghost-btn" onClick={() => changeLegacy((draft) => ({ ...draft, board: [] }))}>保留电脑草稿</button>
+                    {pending.multiSelect && <button type="button" className="ghost-btn"
+                      onClick={() => changeLegacy((draft) => ({ other: "", multi: draft.board, board: [] }))}>采用板端选择</button>}
+                  </div>}
+                  <div className="prompt-options">
+                    {pending.options.map((option, index) => {
+                      const selected = multi.includes(option.label);
+                      return (
+                        <button
+                          key={`${option.label}-${index}`}
+                          type="button"
+                          className="prompt-option"
+                          style={selected ? { borderColor: "var(--mint)", background: "rgba(124,242,212,.1)" } : undefined}
+                          disabled={busy === pending.eventId}
+                          onClick={() => choose(pending, option.label, option.value)}
+                        >
+                          <span className="prompt-option-label">
+                            <span className="prompt-option-key">{index + 1}</span>
+                            {option.label}
+                          </span>
+                          {option.description && (
+                            <span className="prompt-option-desc">{option.description}</span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {pending.multiSelect && (
+                    <div className="prompt-other">
+                      <button
+                        type="button"
+                        style={{ width: "100%" }}
+                        disabled={multi.length === 0 || busy === pending.eventId}
+                        onClick={() => submitMulti(pending)}
+                      >
+                        提交选择（{multi.length}）
+                      </button>
+                    </div>
+                  )}
+                  {pending.allowOther && (
+                    <form
+                      className="prompt-other"
+                      onSubmit={(event) => {
+                        event.preventDefault();
+                        submitOther(pending);
+                      }}
+                    >
+                      <input
+                        value={other}
+                        onChange={(event) => {
+                          const text = event.target.value;
+                          changeLegacy((draft) => ({ ...draft, other: text }));
+                        }}
+                        placeholder="或者输入其他回答…"
+                        maxLength={300}
+                        aria-label="其他回答"
+                      />
+                      <button type="submit" disabled={!other.trim() || busy === pending.eventId}>
+                        发送
+                      </button>
+                    </form>
+                  )}
+                  </>}
+                </div>
+              ) : resolvedInteraction ? (
+                <InteractionCard
+                  key={resolvedInteraction.id}
+                  interaction={resolvedInteraction}
+                  session={interactionSession(resolvedInteraction)}
+                  queueCount={0}
+                  busy={false}
+                  onSubmit={() => undefined}
+                  onError={showToast}
+                />
+              ) : active ? (
+                <div className={`state-card ${active.status === "working" ? "active" : ""}`}>
+                  <div className="state-top">
+                    <span
+                      className={`state-label ${
+                        active.status === "failed" ? "failed" : active.status === "working" ? "" : "waiting"
+                      }`}
+                    >
+                      {active.status === "working"
+                        ? "正在进行"
+                        : active.status === "failed"
+                          ? "任务失败"
+                          : active.status === "idle"
+                            ? "已就绪"
+                            : STATUS_LABEL[active.status]}
+                    </span>
+                    {progress && <span className="state-time">{progress}</span>}
+                    {!progress && <span className="state-time">{fmtTime(active.lastEventAt)}</span>}
+                  </div>
+                  <div className="state-message">
+                    {active.activity || active.message || active.title || "等待下一步指令"}
+                  </div>
+                  {active.cwd && (
+                    <div className="state-cwd" title={active.cwd}>
+                      {active.cwd}
+                    </div>
+                  )}
+                  {active.status === "working" && (
+                    <div className={`progress-track ${showIndeterminate ? "indeterminate" : ""}`}>
+                      <i
+                        style={{
+                          width: `${Math.max(4, Math.round((active.progress ?? 0) * 100))}%`,
+                        }}
+                      />
+                    </div>
+                  )}
+                </div>
               ) : (
-                <span>兼容但不依赖任何 AI 宿主</span>
+                <div className="empty-state">
+                  <div className="empty-orb">
+                    <SparkleIcon />
+                  </div>
+                  <div className="empty-title">{error ? "暂时连接不到本地服务" : "安静得像退潮后的海"}</div>
+                  <div className="empty-sub">
+                    {error
+                      ? "请从桌面应用中打开这个窗口。"
+                      : "没有 AI 在忙。可以先去「设置 → 接入」勾选宿主，或者用下面的演示看看灵动岛的样子。"}
+                  </div>
+                  <div className="demo-row">
+                    {(
+                      [
+                        ["开始任务", "prompt"],
+                        ["提问", "question"],
+                        ["授权", "permission"],
+                        ["完成", "complete"],
+                        ["失败", "fail"],
+                      ] as const
+                    ).map(([label, kind]) => (
+                      <button
+                        key={kind}
+                        type="button"
+                        className="demo-chip"
+                        onClick={() => void api.demo(kind).catch((e) => showToast(String(e)))}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {snapshot.recent.length > 0 && (
+                <div className="timeline">
+                  <div className="timeline-head">
+                    <span className="timeline-title">最近动态</span>
+                    <span className="timeline-count">{snapshot.recent.length} 条</span>
+                  </div>
+                  {snapshot.recent
+                    .slice(-4)
+                    .reverse()
+                    .map((item) => (
+                      <div className="timeline-row" key={item.id}>
+                        <span className={`timeline-dot ${timelineClass(item)}`} />
+                        <span className="timeline-text">{item.text}</span>
+                        <span className="timeline-time">{fmtTime(item.ts)}</span>
+                      </div>
+                    ))}
+                </div>
               )}
             </div>
           </div>
-          <button
-            type="button"
-            className="icon-btn"
-            onClick={() => setExpanded(false)}
-            aria-label="收起"
-          >
-            <ChevronUp />
-          </button>
-        </div>
 
-        <div className="island-body">
-          {pendingInteraction ? (
-            <InteractionCard
-              key={pendingInteraction.id}
-              interaction={pendingInteraction}
-              session={pendingInteractionSession}
-              queueCount={queuedInteractions.length - 1}
-              busy={interactionBusy}
-              onSubmit={(answer) => void answerInteraction(answer)}
-              onError={showToast}
-            />
-          ) : pending ? (
-            <div className="prompt-card" role="alertdialog" aria-label={pending.title}>
-              <div className="prompt-eyebrow">
-                {pending.kind === "question.requested" ? <ChatIcon /> : <ShieldIcon />}
-                {pending.kind === "question.requested" ? "需要你的回答" : "请求你的授权"}
-              </div>
-              <div className="prompt-question">{pending.question}</div>
-              <div className="prompt-options">
-                {pending.options.map((option, index) => {
-                  const selected = multi.includes(option.label);
-                  return (
-                    <button
-                      key={`${option.label}-${index}`}
-                      type="button"
-                      className="prompt-option"
-                      style={selected ? { borderColor: "var(--mint)", background: "rgba(124,242,212,.1)" } : undefined}
-                      disabled={busy === pending.eventId}
-                      onClick={() => choose(pending, option.label, option.value)}
-                    >
-                      <span className="prompt-option-label">
-                        <span className="prompt-option-key">{index + 1}</span>
-                        {option.label}
-                      </span>
-                      {option.description && (
-                        <span className="prompt-option-desc">{option.description}</span>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-              {pending.multiSelect && (
-                <div className="prompt-other">
-                  <button
-                    type="button"
-                    style={{ width: "100%" }}
-                    disabled={multi.length === 0 || busy === pending.eventId}
-                    onClick={() => submitMulti(pending)}
-                  >
-                    提交选择（{multi.length}）
-                  </button>
-                </div>
-              )}
-              {pending.allowOther && (
-                <form
-                  className="prompt-other"
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    submitOther(pending);
-                  }}
-                >
-                  <input
-                    value={other}
-                    onChange={(event) => setOther(event.target.value)}
-                    placeholder="或者输入其他回答…"
-                    maxLength={300}
-                    aria-label="其他回答"
-                  />
-                  <button type="submit" disabled={!other.trim() || busy === pending.eventId}>
-                    发送
-                  </button>
-                </form>
-              )}
-            </div>
-          ) : resolvedInteraction ? (
-            <InteractionCard
-              key={resolvedInteraction.id}
-              interaction={resolvedInteraction}
-              session={interactionSession(resolvedInteraction)}
-              queueCount={0}
-              busy={false}
-              onSubmit={() => undefined}
-              onError={showToast}
-            />
-          ) : active ? (
-            <div className={`state-card ${active.status === "working" ? "active" : ""}`}>
-              <div className="state-top">
-                <span
-                  className={`state-label ${
-                    active.status === "failed" ? "failed" : active.status === "working" ? "" : "waiting"
-                  }`}
-                >
-                  {active.status === "working"
-                    ? "正在进行"
-                    : active.status === "failed"
-                      ? "任务失败"
-                      : active.status === "idle"
-                        ? "已就绪"
-                        : STATUS_LABEL[active.status]}
-                </span>
-                {progress && <span className="state-time">{progress}</span>}
-                {!progress && <span className="state-time">{fmtTime(active.lastEventAt)}</span>}
-              </div>
-              <div className="state-message">
-                {active.activity || active.message || active.title || "等待下一步指令"}
-              </div>
-              {active.cwd && (
-                <div className="state-cwd" title={active.cwd}>
-                  {active.cwd}
-                </div>
-              )}
-              {active.status === "working" && (
-                <div className={`progress-track ${showIndeterminate ? "indeterminate" : ""}`}>
-                  <i
-                    style={{
-                      width: `${Math.max(4, Math.round((active.progress ?? 0) * 100))}%`,
-                    }}
-                  />
-                </div>
-              )}
-            </div>
-          ) : (
-            <div className="empty-state">
-              <div className="empty-orb">
-                <SparkleIcon />
-              </div>
-              <div className="empty-title">{error ? "暂时连接不到本地服务" : "安静得像退潮后的海"}</div>
-              <div className="empty-sub">
-                {error
-                  ? "请从桌面应用中打开这个窗口。"
-                  : "没有 AI 在忙。可以先去「设置 → 接入」勾选宿主，或者用下面的演示看看灵动岛的样子。"}
-              </div>
-              <div className="demo-row">
-                {(
-                  [
-                    ["开始任务", "prompt"],
-                    ["提问", "question"],
-                    ["授权", "permission"],
-                    ["完成", "complete"],
-                    ["失败", "fail"],
-                  ] as const
-                ).map(([label, kind]) => (
-                  <button
-                    key={kind}
-                    type="button"
-                    className="demo-chip"
-                    onClick={() => void api.demo(kind).catch((e) => showToast(String(e)))}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {snapshot.recent.length > 0 && (
-            <div className="timeline">
-              <div className="timeline-head">
-                <span className="timeline-title">最近动态</span>
-                <span className="timeline-count">{snapshot.recent.length} 条</span>
-              </div>
-              {snapshot.recent
-                .slice(-4)
-                .reverse()
-                .map((item) => (
-                  <div className="timeline-row" key={item.id}>
-                    <span className={`timeline-dot ${timelineClass(item)}`} />
-                    <span className="timeline-text">{item.text}</span>
-                    <span className="timeline-time">{fmtTime(item.ts)}</span>
-                  </div>
-                ))}
-            </div>
-          )}
-        </div>
-
-        <div className="island-footer">
-          <button
-            type="button"
-            className="ghost-btn"
-            onClick={() => void api.openSettings().catch((e) => showToast(String(e)))}
-          >
-            <SettingsIcon />
-            设置
-          </button>
-          {active && (
+          <div className="island-footer">
             <button
               type="button"
               className="ghost-btn"
-              onClick={() => void api.demo("progress").catch((e) => showToast(String(e)))}
+              onClick={() => void api.openSettings().catch((e) => showToast(String(e)))}
             >
-              <SparkleIcon />
-              演示推进
+              <SettingsIcon />
+              设置
             </button>
-          )}
-          <span className="footer-spacer" />
-          <button
-            type="button"
-            className="ghost-btn primary"
-            onClick={() => setExpanded(false)}
-          >
-            收起
-          </button>
+            {active && (
+              <button
+                type="button"
+                className="ghost-btn"
+                onClick={() => void api.demo("progress").catch((e) => showToast(String(e)))}
+              >
+                <SparkleIcon />
+                演示推进
+              </button>
+            )}
+            <span className="footer-spacer" />
+            <button
+              type="button"
+              className="ghost-btn primary"
+              onClick={collapse}
+            >
+              收起
+            </button>
+          </div>
         </div>
+        {toast && <div className="toast error">{toast}</div>}
       </div>
-      {toast && <div className="toast error">{toast}</div>}
-    </div>
+    </>
   );
 }

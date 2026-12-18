@@ -1,19 +1,27 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, onSettings } from "./api";
 import { createSettingsUpdates } from "./settingsUpdates";
+import { HOST_IDS } from "./hostLabels";
 import type { Settings, SettingsPatch } from "./types";
 
 const DEFAULT: Settings = {
   islandEnabled: true,
   petEnabled: true,
-  petId: "nori",
+  petId: "iPets-default",
   petScale: 1,
   reducedMotion: false,
   soundEnabled: false,
   islandTopOffset: 8,
+  islandMotion: "spring",
+  islandFollowSystemMotion: true,
+  islandDisableMotionOnLowPower: true,
+  islandShowAgentIcons: true,
+  islandIconHosts: HOST_IDS,
+  islandRotationSeconds: 5,
   petX: null,
   petY: null,
   ingressPort: 47321,
+  codexAppServerInteractions: false,
 };
 
 export function useSettings() {

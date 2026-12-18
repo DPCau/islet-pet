@@ -34,6 +34,7 @@ pub enum HostId {
     Workbuddy,
     WorkbuddyCli,
     Antigravity,
+    Gemini,
     Dsh,
     #[default]
     Generic,
@@ -47,6 +48,7 @@ impl HostId {
             HostId::Workbuddy => "WorkBuddy",
             HostId::WorkbuddyCli => "WorkBuddy Code CLI",
             HostId::Antigravity => "Antigravity",
+            HostId::Gemini => "Gemini CLI",
             HostId::Dsh => "DeepSeek Harness",
             HostId::Generic => "通用",
         }
@@ -59,6 +61,7 @@ impl HostId {
             HostId::Workbuddy => "workbuddy",
             HostId::WorkbuddyCli => "workbuddy_cli",
             HostId::Antigravity => "antigravity",
+            HostId::Gemini => "gemini",
             HostId::Dsh => "dsh",
             HostId::Generic => "generic",
         }
@@ -263,6 +266,8 @@ pub struct PromptOption {
 #[serde(rename_all = "camelCase")]
 pub struct PendingPrompt {
     pub event_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_app: Option<String>,
     pub kind: EventKind,
     pub title: String,
     pub question: String,
@@ -489,7 +494,7 @@ fn valid_interaction_id(id: &str) -> bool {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct InteractionAnswerItem {
     pub id: String,
     #[serde(default)]
@@ -508,7 +513,7 @@ pub enum InteractionDecision {
 /// The single answer body for both interaction kinds. The kind selects which
 /// half is valid; a request never receives both.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct InteractionAnswer {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub answers: Vec<InteractionAnswerItem>,
@@ -575,6 +580,9 @@ impl InteractionAnswer {
                                 .to_string(),
                         );
                     }
+                    if interaction.source.is_some() && selected.is_empty() && custom.is_none() {
+                        return Err("this adapter requires an explicit answer".into());
+                    }
                     normalized.push(InteractionAnswerItem {
                         id: question.id.clone(),
                         selected,
@@ -599,9 +607,19 @@ impl InteractionAnswer {
     }
 }
 
+/// Adapter ownership is assigned by ingress, never by the host-supplied body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum InteractionSource {
+    Hook,
+    CodexAppServer,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Interaction {
+    #[serde(skip)]
+    pub source: Option<InteractionSource>,
     pub id: String,
     pub host: HostId,
     pub session_id: String,
@@ -1034,7 +1052,11 @@ impl CoreState {
             session.pending = None;
             session.status = SessionStatus::Working;
             session.activity = Some(if kind == EventKind::PermissionRequested {
-                "已授权，继续执行".to_string()
+                if answer.get("decision").and_then(Value::as_str) == Some("allow") {
+                    "已提交本次授权".to_string()
+                } else {
+                    "已提交权限决定".to_string()
+                }
             } else {
                 "已回答，继续执行".to_string()
             });
@@ -1078,8 +1100,17 @@ impl CoreState {
         request: InteractionRequest,
         now_ms: i64,
     ) -> (InteractionCreate, Option<Interaction>) {
+        self.create_from(request, None, now_ms)
+    }
+
+    pub fn create_from(
+        &mut self,
+        request: InteractionRequest,
+        source: Option<InteractionSource>,
+        now_ms: i64,
+    ) -> (InteractionCreate, Option<Interaction>) {
         if let Some(existing) = self.interactions.get(&request.id) {
-            let outcome = if existing.same_request(&request) {
+            let outcome = if existing.source == source && existing.same_request(&request) {
                 InteractionCreate::Existing
             } else {
                 InteractionCreate::Conflict
@@ -1117,6 +1148,7 @@ impl CoreState {
             );
         }
         let interaction = Interaction {
+            source,
             id: request.id.clone(),
             host: request.host,
             session_id: request.session_id.clone(),
@@ -1182,6 +1214,20 @@ impl CoreState {
             }
             state => InteractionUpdate::Conflict(state),
         }
+    }
+
+    /// Revoking one adapter must leave concurrent sessions on other transports alone.
+    pub fn revoke_source(&mut self, host: HostId, source: InteractionSource, now_ms: i64) -> bool {
+        let ids: Vec<_> = self
+            .interactions
+            .values()
+            .filter(|item| item.host == host && item.source == Some(source) && item.is_expirable())
+            .map(|item| item.id.clone())
+            .collect();
+        for id in &ids {
+            self.cancel_interaction(id, now_ms);
+        }
+        !ids.is_empty()
     }
 
     /// Stop waiting and discard any not-yet-delivered answer.
@@ -1492,6 +1538,7 @@ impl CoreState {
 
         Some(PendingPrompt {
             event_id: event.id.clone(),
+            source_app: s(p, "sourceApp").filter(|app| app.len() <= 128),
             kind: event.kind,
             title,
             question,
@@ -2020,6 +2067,50 @@ mod tests {
             ],
             decision: None,
         }
+    }
+
+    #[test]
+    fn revocation_discards_undelivered_answers_only_for_the_originating_adapter() {
+        let mut core = CoreState::new();
+        for (id, source) in [
+            ("rpc", Some(InteractionSource::CodexAppServer)),
+            ("http", None),
+            ("hook", Some(InteractionSource::Hook)),
+        ] {
+            let mut request = permission_request(id);
+            request.host = HostId::Codex;
+            core.create_from(request.clone(), source, 1000);
+            if source.is_some() {
+                assert_eq!(
+                    core.create_interaction(request, 1100).0,
+                    InteractionCreate::Conflict
+                );
+            }
+        }
+        let allow = InteractionAnswer {
+            decision: Some(InteractionDecision::AllowOnce),
+            ..Default::default()
+        };
+        assert_eq!(
+            core.answer_interaction("hook", allow.clone(), 1200),
+            InteractionUpdate::Updated
+        );
+        assert!(core.revoke_source(HostId::Codex, InteractionSource::Hook, 1300));
+        assert!(core.interaction("hook").unwrap().answer.is_none());
+        assert_eq!(
+            core.answer_interaction("hook", allow, 1400),
+            InteractionUpdate::Conflict(InteractionState::Cancelled)
+        );
+        for id in ["rpc", "http"] {
+            assert_eq!(
+                core.interaction(id).unwrap().state,
+                InteractionState::Pending
+            );
+        }
+        assert!(serde_json::from_value::<InteractionAnswer>(
+            json!({"decision":"allow-once", "always":true})
+        )
+        .is_err());
     }
 
     #[test]

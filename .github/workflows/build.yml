@@ -47,5 +47,13 @@ jobs:
           cargo fmt --all -- --check
           cargo test --workspace --locked
 
+      - name: 验证板端 C 离线单元测试
+        env:
+          ISLET_TEST_UBSAN: '1'
+        run: bash scripts/test-firmware-host.sh
+
+      - name: 验证桌面 Rust 与板端 C 的离线互操作
+        run: cargo test --locked -p islet-pet-desktop --lib devices::tests::cross_language::c_receiver_interop -- --ignored --exact
+
       - name: 编译桌面应用和 hook 程序
         run: cargo build --locked -p islet-pet-desktop -p islet-hook

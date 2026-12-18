@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   buildInteractionAnswer,
   chooseInteractionOption,
@@ -10,11 +10,20 @@ import {
   type InteractionDrafts,
 } from "../lib/interactionDraft";
 import { HOST_LABEL } from "../lib/hostLabels";
-import type { Interaction, InteractionAnswer, Session } from "../lib/types";
+import type { BoardHandoff, Interaction, InteractionAnswer, Session } from "../lib/types";
 import { ChatIcon, CheckIcon, ShieldIcon, WrenchIcon } from "./Icons";
+
+export interface SavedInteractionDraft {
+  drafts: InteractionDrafts;
+  conflicts: Record<string, string[]>;
+  handoff?: BoardHandoff;
+}
 
 interface Props {
   interaction: Interaction;
+  handoff?: BoardHandoff | null;
+  savedDraft?: SavedInteractionDraft;
+  onDraftChange?: (draft: SavedInteractionDraft) => void;
   session?: Session;
   queueCount: number;
   busy: boolean;
@@ -75,19 +84,44 @@ function QueueNote({ count }: { count: number }) {
 
 export function InteractionCard({
   interaction,
+  handoff,
+  savedDraft,
+  onDraftChange,
   session,
   queueCount,
   busy,
   onSubmit,
   onError,
 }: Props) {
-  const [drafts, setDrafts] = useState<InteractionDrafts>(() =>
-    createInteractionDrafts(interaction),
-  );
-
+  const input = useRef<HTMLInputElement>(null);
+  const [initialDrafts] = useState(() => createInteractionDrafts(interaction));
+  const drafts = savedDraft?.drafts ?? initialDrafts;
+  const conflicts = savedDraft?.conflicts ?? {};
+  const setDrafts = (update: (current: InteractionDrafts) => InteractionDrafts) => {
+    onDraftChange?.({ drafts: update(drafts), conflicts, handoff: savedDraft?.handoff });
+  };
   useEffect(() => {
-    setDrafts(createInteractionDrafts(interaction));
-  }, [interaction.id, interaction.createdAt]);
+    if (!handoff) return;
+    if (savedDraft?.handoff !== handoff) {
+      const next = { ...drafts };
+      const differing = { ...conflicts };
+      for (const { id, selected } of handoff.selections) {
+        if (!selected.length || !next[id]) continue;
+        const draft = next[id];
+        delete differing[id];
+        if (isQuestionAnswered(draft)) {
+          if (draft.custom || draft.skipped || selected.length !== draft.selected.length ||
+              selected.some((label) => !draft.selected.includes(label))) differing[id] = selected;
+        } else next[id] = { ...draft, selected };
+      }
+      onDraftChange?.({ drafts: next, conflicts: differing, handoff });
+    }
+    const frame = requestAnimationFrame(() => {
+      input.current?.scrollIntoView({ block: "nearest" });
+      input.current?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [handoff]);
 
   if (interaction.state !== "pending") {
     return (
@@ -223,12 +257,28 @@ export function InteractionCard({
               {question.multiSelect && question.options.length > 0 && (
                 <div className="interaction-hint">可多选，也可以补充自己的回答。</div>
               )}
+              {conflicts[question.id] && (
+                <div className="interaction-note">
+                  <p>板端选择：{conflicts[question.id].join("、")}</p>
+                  {[false, true].map((useBoard) => <button key={String(useBoard)} type="button" className="ghost-btn"
+                    onClick={() => {
+                      const next = { ...conflicts };
+                      delete next[question.id];
+                      onDraftChange?.({ ...savedDraft, conflicts: next, drafts: useBoard
+                        ? { ...drafts, [question.id]: { selected: conflicts[question.id], custom: "", skipped: false } }
+                        : drafts });
+                    }}>
+                    {useBoard ? "采用板端选择" : "保留电脑草稿"}
+                  </button>)}
+                </div>
+              )}
               {question.allowOther && (
                 <form
                   className="prompt-other interaction-other"
                   onSubmit={(event) => event.preventDefault()}
                 >
                   <input
+                    ref={handoff?.questionId === question.id ? input : undefined}
                     value={draft.custom}
                     onChange={(event) =>
                       setDrafts((current) =>
@@ -241,7 +291,7 @@ export function InteractionCard({
                   />
                 </form>
               )}
-              <div className="interaction-question-footer">
+              {(interaction.host === "dsh" || interaction.host === "generic") && <div className="interaction-question-footer">
                 <button
                   type="button"
                   className={`interaction-skip ${draft.skipped ? "active" : ""}`}
@@ -256,7 +306,7 @@ export function InteractionCard({
                 {draft.skipped && (
                   <span className="interaction-skip-note">将不回答此题</span>
                 )}
-              </div>
+              </div>}
             </fieldset>
           );
         })}
@@ -268,7 +318,7 @@ export function InteractionCard({
         <button
           type="button"
           className="interaction-submit"
-          disabled={!answer || busy}
+          disabled={!answer || busy || Object.keys(conflicts).length > 0}
           onClick={() => answer && submit(answer)}
         >
           {busy ? "提交中…" : "提交回答"}
