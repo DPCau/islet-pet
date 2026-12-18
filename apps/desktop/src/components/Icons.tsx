@@ -168,3 +168,33 @@ export function WrenchIcon({ className }: Props) {
     </svg>
   );
 }
+
+export function ExternalIcon() {
+  return (
+    <svg {...base}>
+      <path d="M14 4h6v6M20 4l-9 9M10 5H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-4" />
+    </svg>
+  );
+}
+
+export function BluetoothIcon() {
+  return (
+    <svg {...base}>
+      <path d="M5.5 6 18 17l-6 5V2l6 5L5.5 18" />
+    </svg>
+  );
+}
+
+export function IsletMark() {
+  return (
+    <svg className="brand-mark" viewBox="0 0 48 48" aria-hidden="true">
+      <rect width="48" height="48" rx="13" fill="#202737" />
+      <rect x="7" y="29" width="34" height="8" rx="4" fill="#779cff" />
+      <g fill="#f6f9ff" stroke="#202737" strokeWidth="1.8">
+        <path d="M12 21c0-2 .6-4 1.8-5.7C11 10 17.9 6.5 21 11a14 14 0 016 0c3.1-4.5 10-1 7.2 4.3A11 11 0 0136 21c0 7-5 12-12 12s-12-5-12-12Z" />
+      </g>
+      <g fill="#202737"><ellipse cx="19.5" cy="21" rx="1.6" ry="2.3" /><ellipse cx="28.5" cy="21" rx="1.6" ry="2.3" /></g>
+      <path d="M22 25q2 2.5 4 0" stroke="#202737" strokeLinecap="round" strokeWidth="1.5" fill="none" />
+    </svg>
+  );
+}

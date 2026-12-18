@@ -217,7 +217,8 @@ fn load_icon(host: HostId) -> Option<Retained<NSImage>> {
         HostId::WorkbuddyCli => icon!("workbuddy_cli"),
         HostId::Antigravity => icon!("antigravity"),
         HostId::Dsh => icon!("dsh"),
-        HostId::Gemini | HostId::Generic => icon!("generic"),
+        HostId::Gemini => icon!("gemini"),
+        HostId::Generic => icon!("generic"),
     };
     NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(bytes))
 }

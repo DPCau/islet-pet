@@ -12,3 +12,13 @@ export const HOST_LABEL: Record<HostId, string> = {
 };
 
 export const HOST_IDS = Object.keys(HOST_LABEL) as HostId[];
+
+const AGENT_ICONS = import.meta.glob<string>("../assets/agent-icons/*.png", {
+  eager: true,
+  query: "?url",
+  import: "default",
+});
+
+export function agentIcon(host: HostId) {
+  return AGENT_ICONS["../assets/agent-icons/" + host + ".png"] ?? AGENT_ICONS["../assets/agent-icons/generic.png"];
+}

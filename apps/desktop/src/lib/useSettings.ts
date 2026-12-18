@@ -5,6 +5,8 @@ import { HOST_IDS } from "./hostLabels";
 import type { Settings, SettingsPatch } from "./types";
 
 const DEFAULT: Settings = {
+  appearance: "auto",
+  updateProxy: { mode: "system" },
   islandEnabled: true,
   petEnabled: true,
   petId: "iPets-default",

@@ -1,9 +1,12 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api, nativeMacWindows } from "../lib/api";
 import { drawBuiltinPet } from "../lib/builtinPets";
-import { HOST_IDS, HOST_LABEL } from "../lib/hostLabels";
+import { HOST_IDS, HOST_LABEL, agentIcon } from "../lib/hostLabels";
 import { useSettings } from "../lib/useSettings";
+import { AppearanceSettings } from "./AppearanceSettings";
+import { UpdateSettings } from "./UpdateSettings";
+import "../settings.css";
 import { DeviceSettings } from "./DeviceSettings";
 import type {
   HostDescriptor,
@@ -26,16 +29,22 @@ import {
   PawIcon,
   PlayIcon,
   RefreshIcon,
-  SettingsIcon,
+  IsletMark,
   ShieldIcon,
   SlidersIcon,
   SparkleIcon,
-  TerminalIcon,
+  BluetoothIcon,
   WrenchIcon,
 } from "../components/Icons";
 
 type Tab = "general" | "hosts" | "pets" | "devices" | "about";
 type Toast = { kind: "ok" | "error"; text: string };
+
+const systemDark = window.matchMedia("(prefers-color-scheme: dark)");
+function watchAppearance(notify: () => void) {
+  systemDark.addEventListener("change", notify);
+  return () => systemDark.removeEventListener("change", notify);
+}
 
 const STATUS_LABEL: Record<string, string> = {
   connected: "已收到事件",
@@ -57,7 +66,7 @@ const NAV: Array<{ id: Tab; label: string; icon: React.ReactNode }> = [
   { id: "general", label: "通用", icon: <SlidersIcon /> },
   { id: "hosts", label: "接入", icon: <WrenchIcon /> },
   { id: "pets", label: "桌宠", icon: <PawIcon /> },
-  { id: "devices", label: "设备", icon: <ShieldIcon /> },
+  { id: "devices", label: "设备", icon: <BluetoothIcon /> },
   { id: "about", label: "关于", icon: <InfoIcon /> },
 ];
 
@@ -204,11 +213,12 @@ function BuiltinThumb({ id }: { id: string }) {
     const ctx = ref.current?.getContext("2d");
     if (!ctx) return;
     ctx.save();
-    ctx.scale(80 / 240, 86 / 260);
+    ctx.clearRect(0, 0, 160, 172);
+    ctx.scale(160 / 240, 172 / 260);
     drawBuiltinPet(id, ctx, 240, 260, 0, "idle", true);
     ctx.restore();
   }, [id]);
-  return <canvas ref={ref} width={80} height={86} />;
+  return <canvas ref={ref} width={160} height={172} />;
 }
 
 function SpriteThumb({ image }: { image: PetImage }) {
@@ -247,6 +257,9 @@ function SpriteThumb({ image }: { image: PetImage }) {
 
 export function Settings() {
   const { settings, ready, save } = useSettings();
+  const dark = useSyncExternalStore(watchAppearance, () => systemDark.matches);
+  const appearance = settings.appearance ?? "auto";
+  const theme = appearance === "auto" ? (dark ? "dark" : "light") : appearance;
   const [tab, setTab] = useState<Tab>("general");
   const [runtime, setRuntime] = useState<RuntimeInfo | null>(null);
   const [hosts, setHosts] = useState<HostDescriptor[]>([]);
@@ -276,6 +289,8 @@ export function Settings() {
 
   const islandError = useCallback((error: unknown) => showToast("error", String(error)), [showToast]);
   const native = nativeMacWindows();
+  const main = useRef<HTMLElement>(null);
+  useEffect(() => { main.current?.scrollTo(0, 0); }, [tab]);
 
   const copy = useCallback(
     async (text: string) => {
@@ -371,14 +386,11 @@ export function Settings() {
     : "";
 
   return (
-    <div className="settings-root">
+    <div className="settings-root" data-appearance={theme}>
       <aside className="settings-sidebar">
         <div className="brand">
-          <div className="brand-mark">i</div>
-          <div>
-            <div className="brand-name">Islet Pet</div>
-            <div className="brand-tag">island · companion</div>
-          </div>
+          <IsletMark />
+          <div className="brand-name">Islet Pet</div>
         </div>
         <nav className="nav" aria-label="设置导航">
           {NAV.map((item) => (
@@ -386,6 +398,7 @@ export function Settings() {
               key={item.id}
               type="button"
               className={`nav-item ${tab === item.id ? "active" : ""}`}
+              aria-current={tab === item.id ? "page" : undefined}
               onClick={() => setTab(item.id)}
             >
               {item.icon}
@@ -394,31 +407,25 @@ export function Settings() {
           ))}
         </nav>
         <div className="sidebar-foot">
-          本地优先 · 无账号 · 无遥测
-          <br />
-          v{runtime?.version ?? "0.1.0"} · M1
+          <ShieldIcon /> 本地存储
+          {runtime && <span>v{runtime.version}</span>}
         </div>
       </aside>
 
-      <main className="settings-main">
+      <main className="settings-main" ref={main}>
         {tab === "general" && (
           <>
-            <div className="page-head">
-              <div>
-                <div className="page-title">潮汐控制台</div>
-                <div className="page-sub">
-                  调整灵动岛和桌宠的显示方式。所有设置只保存在本机，随时可以关掉它们。
-                </div>
-              </div>
-            </div>
+            <div className="page-head"><div className="page-title">通用</div></div>
+            <AppearanceSettings value={appearance} disabled={!ready}
+              onChange={(appearance) => void update({ appearance })} />
 
             <div className="section">
-              <div className="section-label">窗口</div>
+              <div className="section-label">桌面显示</div>
               <div className="panel">
                 <div className="row">
                   <div className="row-main">
                     <div className="row-title">灵动岛</div>
-                    <div className="row-desc">贴在屏幕顶部，展开可看进度、提问与最近动态。</div>
+                    <div className="row-desc">在屏幕顶部显示任务进度、提问与审批。</div>
                   </div>
                   <Toggle
                     checked={settings.islandEnabled}
@@ -429,7 +436,7 @@ export function Settings() {
                 {native && <div className="row">
                   <div className="row-main">
                     <div className="row-title">空闲时隐藏灵动岛</div>
-                    <div className="row-desc">有任务或提醒时出现，也可从显示器设置打开详情。</div>
+                    <div className="row-desc">收到新任务或提醒时自动出现。</div>
                   </div>
                   <Toggle checked={settings.islandIdleHidden ?? false} label="空闲时隐藏灵动岛"
                     onChange={(value) => void update({ islandIdleHidden: value })} />
@@ -437,7 +444,7 @@ export function Settings() {
                 <div className="row">
                   <div className="row-main">
                     <div className="row-title">桌宠</div>
-                    <div className="row-desc">桌面右下角的小伙伴，会跟随 AI 的状态变化。拖拽可以换位置。</div>
+                    <div className="row-desc">跟随任务状态变化。拖动可调整位置，双击打开设置。</div>
                   </div>
                   <Toggle
                     checked={settings.petEnabled}
@@ -448,7 +455,7 @@ export function Settings() {
                 <div className="row">
                   <div className="row-main">
                     <div className="row-title">减少动态效果</div>
-                    <div className="row-desc">降低桌宠动画幅度。</div>
+                    <div className="row-desc">减小桌宠的动作幅度。</div>
                   </div>
                   <Toggle
                     checked={settings.reducedMotion}
@@ -521,7 +528,7 @@ export function Settings() {
             </div>}
 
             <div className="section">
-              <div className="section-label">外观</div>
+              <div className="section-label">大小与位置</div>
               <div className="panel">
                 <div className="row">
                   <div className="row-main">
@@ -536,7 +543,6 @@ export function Settings() {
                     value={settings.petScale}
                     onChange={(event) => void update({ petScale: Number(event.target.value) })}
                     aria-label="桌宠大小"
-                    style={{ width: 180, accentColor: "var(--mint)" }}
                   />
                 </div>
                 {!native && <div className="row">
@@ -552,7 +558,6 @@ export function Settings() {
                     value={settings.islandTopOffset}
                     onChange={(event) => void update({ islandTopOffset: Number(event.target.value) })}
                     aria-label="灵动岛距顶部"
-                    style={{ width: 180, accentColor: "var(--mint)" }}
                   />
                 </div>}
               </div>
@@ -697,6 +702,7 @@ export function Settings() {
                         />
                         <div className="host-main">
                           <div className="host-top">
+                            <img className="host-icon" alt="" src={agentIcon(host.id)} />
                             <span className="host-name">{host.name}</span>
                             {host.surfaces.map((surface) => (
                               <span className="surface-badge" key={surface}>
@@ -885,74 +891,33 @@ export function Settings() {
 
         {tab === "devices" && <DeviceSettings />}
 
-        {tab === "about" && (
-          <>
-            <div className="page-head">
-              <div>
-                <div className="page-title">关于 Islet Pet</div>
-                <div className="page-sub">一个把 AI 宿主的状态、提问和进度放到桌面上的小工具。</div>
-              </div>
-            </div>
-
-            <div className="about-hero">
-              <div className="about-title">兼容，但不依赖。</div>
-              <div className="about-sub">
-                Islet Pet 不要求你只用一个 AI 工具。Claude Code、Codex、WorkBuddy、CodeBuddy、Gemini CLI、Antigravity、
-                DeepSeek Harness 都可以接入。没有安装宿主时，桌宠和灵动岛也能独立使用。
-              </div>
-              <ul className="principle-list">
-                <li>本地优先：事件、设置、宠物都留在这台电脑上，没有账号和遥测。</li>
-                <li>不破坏宿主：只增删自己带标记的 hook，写前备份，随时可撤销。</li>
-                <li>安全入口：HTTP 只监听 127.0.0.1，写入事件需要运行时 token。</li>
-                <li>可独立运行：内置原创桌宠 iPets-default 和 iPets-round，不依赖任何宿主或素材包。</li>
-              </ul>
-            </div>
-
-            <div className="section" style={{ marginTop: 22 }}>
-              <div className="section-label">版本与运行信息</div>
-              <div className="panel">
-                <div className="row">
-                  <div className="row-main">
-                    <div className="row-title">Islet Pet M1</div>
-                    <div className="row-desc">版本 {runtime?.version ?? "0.1.0"} · Tauri 2 / Rust / React</div>
-                  </div>
-                  <span className="surface-badge">MVP</span>
+        <div hidden={tab !== "about"}>
+          {ready && <UpdateSettings version={runtime?.version} proxy={settings.updateProxy ?? { mode: "system" }} save={save} />}
+          <div className="section">
+            <div className="section-label">本机信息</div>
+            <div className="panel">
+              <div className="row">
+                <div className="row-main">
+                  <div className="row-title">本地入口</div>
+                  <div className="row-desc">{baseUrl}</div>
                 </div>
-                <div className="row">
-                  <div className="row-main">
-                    <div className="row-title">本地入口</div>
-                    <div className="row-desc">{baseUrl}</div>
-                  </div>
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={() => void copy(`${baseUrl}/v1/health`)}
-                  >
-                    <CopyIcon /> 复制健康检查地址
-                  </button>
-                </div>
-                <div className="row">
-                  <div className="row-main">
-                    <div className="row-title">数据目录</div>
-                    <div className="row-desc">{runtime?.dataDir ?? "~/.islet-pet"}</div>
-                  </div>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => void copy(`${baseUrl}/v1/health`)}
+                >
+                  <CopyIcon /> 复制健康检查地址
+                </button>
+              </div>
+              <div className="row">
+                <div className="row-main">
+                  <div className="row-title">数据目录</div>
+                  <div className="row-desc">{runtime?.dataDir ?? "~/.islet-pet"}</div>
                 </div>
               </div>
             </div>
-
-            <div className="section">
-              <div className="section-label">已知限制</div>
-              <div className="panel">
-                <div className="row">
-                  <div className="row-desc" style={{ marginTop: 0 }}>
-                    原生 Hook 默认仅提醒。可在「接入」中按宿主启用逐次交互。DeepSeek Harness 需单独启用桥接插件。
-                    请求超时、取消或校验失败时会拒绝或中止，实际执行结果以宿主记录为准。
-                  </div>
-                </div>
-              </div>
-            </div>
-          </>
-        )}
+          </div>
+        </div>
       </main>
 
       {toast && <div className={`toast ${toast.kind}`}>{toast.text}</div>}

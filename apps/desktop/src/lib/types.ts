@@ -219,7 +219,22 @@ export interface IslandPresentation {
   cameraRight: number;
 }
 
+export type Appearance = "auto" | "light" | "dark";
+
+export type UpdateProxy =
+  | { mode: "system" }
+  | { mode: "direct" }
+  | { mode: "manual"; address: string };
+
+export interface UpdateInfo {
+  version: string;
+  preview: boolean;
+  available: boolean;
+}
+
 export interface Settings {
+  appearance: Appearance;
+  updateProxy: UpdateProxy;
   islandEnabled: boolean;
   petEnabled: boolean;
   petId: string;

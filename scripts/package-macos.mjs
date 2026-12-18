@@ -28,7 +28,13 @@ mkdirSync(outDir, { recursive: true });
 
 const staging = mkdtempSync(join(tmpdir(), 'islet-pet-dmg-'));
 try {
-  execFileSync('/usr/bin/ditto', [bundle, join(staging, app)]);
+  const stagedApp = join(staging, app);
+  execFileSync('/usr/bin/ditto', [bundle, stagedApp]);
+  // Sign inside out, after Tauri has placed the sidecar and resources in the bundle.
+  for (const path of [join(stagedApp, 'Contents/MacOS/islet-hook'), stagedApp]) {
+    execFileSync('/usr/bin/codesign', ['--force', '--sign', '-', path], { stdio: 'inherit' });
+  }
+  execFileSync('/usr/bin/codesign', ['--verify', '--deep', '--strict', stagedApp], { stdio: 'inherit' });
   symlinkSync('/Applications', join(staging, 'Applications'));
   execFileSync('/usr/bin/hdiutil', ['create', '-ov', '-volname', productName,
     '-srcfolder', staging, '-format', 'UDZO', dmg], { stdio: 'inherit' });

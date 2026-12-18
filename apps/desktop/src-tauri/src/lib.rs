@@ -13,6 +13,7 @@ mod pets;
 mod settings;
 mod state;
 mod task_source;
+mod updates;
 
 use islet_core::{
     CoreState, EventKind, HostId, InteractionAnswer, InteractionState, InteractionUpdate,
@@ -413,6 +414,18 @@ fn get_settings(state: State<'_, Arc<AppState>>) -> SettingsView {
     state.settings.get()
 }
 
+fn apply_appearance(app: &AppHandle, appearance: settings::Appearance) {
+    use settings::Appearance;
+    let theme = match appearance {
+        Appearance::Auto => None,
+        Appearance::Light => Some(tauri::Theme::Light),
+        Appearance::Dark => Some(tauri::Theme::Dark),
+    };
+    if let Some(window) = app.get_webview_window("settings") {
+        let _ = window.set_theme(theme);
+    }
+}
+
 #[tauri::command]
 fn save_settings(
     app: AppHandle,
@@ -420,6 +433,7 @@ fn save_settings(
     patch: SettingsPatch,
 ) -> Result<SettingsView, String> {
     let revoke_rpc = patch.codex_app_server_interactions == Some(false);
+    let changes_appearance = patch.appearance.is_some();
     let changes_visibility = patch.island_enabled.is_some() || patch.pet_enabled.is_some();
     #[cfg(not(target_os = "macos"))]
     let changes_offset = patch.island_top_offset.is_some();
@@ -427,6 +441,9 @@ fn save_settings(
         .settings
         .patch(patch)
         .map_err(|error| error.to_string())?;
+    if changes_appearance {
+        apply_appearance(&app, saved.settings.appearance);
+    }
     if revoke_rpc {
         state.revoke_source(
             islet_core::HostId::Codex,
@@ -781,6 +798,7 @@ pub fn run() {
             fs::create_dir_all(&data_dir)?;
             let store = SettingsStore::load(&data_dir);
             let initial_settings = store.get().settings;
+            apply_appearance(app.handle(), initial_settings.appearance);
             let (listener, port) = ingress::bind(initial_settings.ingress_port)?;
             let token = ingress::new_token();
             let runtime = RuntimeInfo {
@@ -864,6 +882,8 @@ pub fn run() {
             devices::render::board_render_result,
             answer_interaction,
             get_settings,
+            updates::check_for_updates,
+            updates::open_releases,
             save_settings,
             get_island_displays,
             get_island_presentation,

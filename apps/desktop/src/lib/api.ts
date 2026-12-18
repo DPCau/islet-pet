@@ -15,6 +15,7 @@ import type {
   RuntimeInfo,
   SettingsPatch,
   SettingsView,
+  UpdateInfo,
   WindowSnapshot,
 } from "./types";
 
@@ -26,6 +27,8 @@ export const nativeMacWindows = () => isTauri() && navigator.platform.startsWith
 
 export const api = {
   runtime: () => invoke<RuntimeInfo>("get_runtime_info"),
+  checkForUpdates: () => invoke<UpdateInfo>("check_for_updates"),
+  openReleases: (tag: string | null = null) => invoke<void>("open_releases", { tag }),
   snapshot: () => invoke<WindowSnapshot>("get_snapshot"),
   markRead: () => invoke<void>("mark_read"),
   answer: (eventId: string, answer: unknown) =>

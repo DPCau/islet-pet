@@ -4,7 +4,7 @@ import type { BoardHandoff } from "../lib/types";
 import { useEffect, useRef, useState } from "react";
 import { api, isTauri, nativeMacWindows, onIslandPresentation } from "../lib/api";
 import { latestResolvedInteraction, pendingInteractions } from "../lib/interactionDraft";
-import { HOST_LABEL } from "../lib/hostLabels";
+import { HOST_LABEL, agentIcon } from "../lib/hostLabels";
 import { useSettings } from "../lib/useSettings";
 import { useSnapshot } from "../lib/useSnapshot";
 import type {
@@ -93,12 +93,6 @@ const INITIAL_PRESENTATION: IslandPresentation = {
   cameraRight: 0,
 };
 
-const AGENT_ICONS = import.meta.glob<string>("../assets/agent-icons/*.png", {
-  eager: true,
-  query: "?url",
-  import: "default",
-});
-
 function CollapsedIsland({ status, hidden, onExpand }: {
   status?: IslandStatus;
   hidden: boolean;
@@ -145,7 +139,7 @@ function CollapsedIsland({ status, hidden, onExpand }: {
           {hosts.length > 0 && (
             <span className="island-agent-icons">
               {hosts.map((host) => (
-                <img key={host} alt={HOST_LABEL[host]} src={AGENT_ICONS["../assets/agent-icons/" + host + ".png"] ?? AGENT_ICONS["../assets/agent-icons/generic.png"]} width={16} height={16} />
+                <img key={host} alt={HOST_LABEL[host]} src={agentIcon(host)} width={16} height={16} />
               ))}
             </span>
           )}
@@ -242,9 +236,9 @@ export function Island() {
         )
       : undefined;
   const pendingInteractionSession = interactionSession(pendingInteraction);
-  const headerSession = pendingInteraction ? pendingInteractionSession ?? active : pendingSession ?? active;
+  const headerSession = pendingInteraction ? pendingInteractionSession : pendingSession ?? active;
   const focusedHost = pendingInteraction ? pendingInteraction.host : headerSession?.host;
-  const orb = statusClass(active);
+  const orb = pendingInteraction ? "waiting" : statusClass(headerSession);
 
   const showToast = (text: string) => {
     setToast(text);
@@ -400,7 +394,7 @@ export function Island() {
                     <span>{STATUS_LABEL[headerSession.status]}</span>
                   </>
                 ) : (
-                  <span>兼容但不依赖任何 AI 宿主</span>
+                  <span>{pendingInteraction ? "待处理" : "灵动岛与桌宠"}</span>
                 )}
               </div>
             </div>
@@ -460,7 +454,7 @@ export function Island() {
                           key={`${option.label}-${index}`}
                           type="button"
                           className="prompt-option"
-                          style={selected ? { borderColor: "var(--mint)", background: "rgba(124,242,212,.1)" } : undefined}
+                          style={selected ? { borderColor: "var(--accent)", background: "rgba(130,170,255,.1)" } : undefined}
                           disabled={busy === pending.eventId}
                           onClick={() => choose(pending, option.label, option.value)}
                         >
@@ -564,7 +558,7 @@ export function Island() {
                   <div className="empty-orb">
                     <SparkleIcon />
                   </div>
-                  <div className="empty-title">{error ? "暂时连接不到本地服务" : "安静得像退潮后的海"}</div>
+                  <div className="empty-title">{error ? "暂时连接不到本地服务" : "暂无进行中的任务"}</div>
                   <div className="empty-sub">
                     {error
                       ? "请从桌面应用中打开这个窗口。"
@@ -623,7 +617,7 @@ export function Island() {
               <SettingsIcon />
               设置
             </button>
-            {active && (
+            {active?.id === "demo-aurora" && active.host === "codex" && (
               <button
                 type="button"
                 className="ghost-btn"

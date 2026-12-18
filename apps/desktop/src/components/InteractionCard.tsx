@@ -32,6 +32,10 @@ interface Props {
 }
 
 function SourceLine({ interaction, session }: Pick<Props, "interaction" | "session">) {
+  // A matching pending session already names the source in the island header.
+  if (interaction.state === "pending" && session && (!interaction.title || interaction.title === session.title)) {
+    return null;
+  }
   const title = interaction.title || session?.title;
   return (
     <div className="interaction-source">
@@ -209,12 +213,12 @@ export function InteractionCard({
               key={question.id}
               disabled={busy}
             >
-              <legend className="interaction-question-header">
-                <span className="interaction-question-index">
-                  {String(index + 1).padStart(2, "0")}
-                </span>
-                {question.header || `问题 ${index + 1}`}
-              </legend>
+              {(question.header || interaction.questions.length > 1) && (
+                <legend className="interaction-question-header">
+                  {interaction.questions.length > 1 && <span>第 {index + 1} 题</span>}
+                  {question.header}
+                </legend>
+              )}
               <div className="prompt-question">{question.question}</div>
               {question.detail && (
                 <div className="interaction-detail">{question.detail}</div>

@@ -235,5 +235,5 @@ function moodColor(mood: PetMood): string {
   if (mood === "waiting") return "var(--amber)";
   if (mood === "failed") return "var(--coral)";
   if (mood === "celebrating") return "var(--violet)";
-  return "var(--mint)";
+  return "var(--accent)";
 }

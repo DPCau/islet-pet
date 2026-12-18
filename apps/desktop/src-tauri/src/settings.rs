@@ -1,6 +1,7 @@
 //! Persistent preferences, stored at `~/.islet-pet/settings.json`.
 
 use crate::display::IslandDisplaySettings;
+use crate::updates::UpdateProxy;
 use islet_core::HostId;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -30,6 +31,15 @@ pub enum IslandMotion {
     Off,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Appearance {
+    #[default]
+    Auto,
+    Light,
+    Dark,
+}
+
 /// Root data directory. `ISLET_PET_HOME` exists for tests and portable runs.
 pub fn data_dir() -> PathBuf {
     if let Ok(value) = std::env::var("ISLET_PET_HOME") {
@@ -57,6 +67,8 @@ pub fn host_home() -> PathBuf {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
+    pub appearance: Appearance,
+    pub update_proxy: UpdateProxy,
     pub island_enabled: bool,
     pub pet_enabled: bool,
     pub pet_id: String,
@@ -81,6 +93,8 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            appearance: Appearance::Auto,
+            update_proxy: UpdateProxy::default(),
             island_enabled: true,
             pet_enabled: true,
             pet_id: crate::pets::BUILTIN_ID.into(),
@@ -142,6 +156,8 @@ impl Settings {
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SettingsPatch {
+    pub appearance: Option<Appearance>,
+    pub update_proxy: Option<UpdateProxy>,
     pub island_enabled: Option<bool>,
     pub pet_enabled: Option<bool>,
     pub pet_id: Option<String>,
@@ -170,6 +186,8 @@ impl SettingsPatch {
             )* };
         }
         update_fields!(
+            appearance,
+            update_proxy,
             island_enabled,
             pet_enabled,
             pet_id,
@@ -234,6 +252,11 @@ impl SettingsStore {
     }
 
     pub fn patch(&self, patch: SettingsPatch) -> io::Result<SettingsView> {
+        if let Some(proxy) = &patch.update_proxy {
+            proxy
+                .validate()
+                .map_err(|message| io::Error::new(io::ErrorKind::InvalidInput, message))?;
+        }
         self.update(|current| patch.apply(current))
     }
 
@@ -300,6 +323,31 @@ pub struct RuntimeInfo {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn appearance_and_proxy_migrate_and_persist_without_touching_other_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        fs::write(&path, json!({"petEnabled": false}).to_string()).unwrap();
+        let store = SettingsStore::load(dir.path());
+        assert_eq!(store.get().settings.appearance, Appearance::Auto);
+        assert_eq!(store.get().settings.update_proxy, UpdateProxy::default());
+        for theme in ["dark", "light", "auto"] {
+            let patch = json!({"appearance":theme, "updateProxy":{"mode":"manual","address":"http://127.0.0.1:7897"}});
+            store
+                .patch(serde_json::from_value(patch.clone()).unwrap())
+                .unwrap();
+            let after = serde_json::to_value(SettingsStore::load(dir.path()).get()).unwrap();
+            assert_eq!(after["appearance"], theme);
+            assert_eq!(after["updateProxy"], patch["updateProxy"]);
+            assert_eq!(after["petEnabled"], false);
+        }
+        let before = fs::read(&path).unwrap();
+        let bad =
+            json!({"updateProxy":{"mode":"manual","address":"http://name:secret@localhost:8888"}});
+        assert!(store.patch(serde_json::from_value(bad).unwrap()).is_err());
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
 
     #[test]
     fn legacy_reduced_motion_sets_the_initial_island_preference() {
