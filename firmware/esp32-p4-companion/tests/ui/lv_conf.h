@@ -1,0 +1,11 @@
+#ifndef LV_CONF_H
+#define LV_CONF_H
+#define LV_COLOR_DEPTH 16
+#define LV_USE_FONT_COMPRESSED 1
+#define LV_USE_LOG 1
+#define LV_USE_ASSERT_NULL 1
+#define LV_USE_ASSERT_MALLOC 1
+#define LV_USE_ASSERT_OBJ 1
+#define LV_MEM_SIZE (256 * 1024U)
+#define LV_FONT_SOURCE_HAN_SANS_SC_16_CJK 1
+#endif

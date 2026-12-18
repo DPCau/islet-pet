@@ -331,7 +331,7 @@ struct SourceQuery {
     source: Option<InteractionSource>,
 }
 
-fn check_source(
+pub(crate) fn check_source(
     state: &AppState,
     host: HostId,
     source: Option<InteractionSource>,

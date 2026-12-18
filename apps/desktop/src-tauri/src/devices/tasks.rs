@@ -1,4 +1,5 @@
 use super::{
+    companion::Peer,
     render,
     secure::{TASK_ACTION, TASK_OUTCOME, TASK_RESULT},
 };
@@ -8,7 +9,7 @@ use crate::{
 };
 use islet_core::{
     EventKind, HostId, Interaction, InteractionAnswer, InteractionAnswerItem, InteractionDecision,
-    InteractionKind, InteractionState, InteractionUpdate, PendingPrompt,
+    InteractionKind, InteractionSource, InteractionState, InteractionUpdate, PendingPrompt,
 };
 use serde_json::{json, Value};
 use tauri::{Emitter, Manager};
@@ -154,25 +155,60 @@ impl Entry {
             }
         }
     }
+    fn deadline(&self) -> i64 {
+        match self {
+            Self::Structured(i) => i.expires_at,
+            Self::Legacy(p, _) => p.created_at.saturating_add(p.timeout_ms as i64),
+        }
+    }
+    fn remaining(&self, now: i64) -> u32 {
+        self.deadline()
+            .saturating_sub(now)
+            .clamp(0, u32::MAX as i64) as u32
+    }
     fn available(&self) -> bool {
-        now_ms()
-            < match self {
-                Self::Structured(i) => i.expires_at,
-                Self::Legacy(p, _) => p.created_at.saturating_add(p.timeout_ms as i64),
-            }
+        self.remaining(now_ms()) != 0
+    }
+    fn source(&self) -> Option<InteractionSource> {
+        match self {
+            Self::Structured(i) => i.source,
+            _ => None,
+        }
+    }
+    fn origin(&self) -> String {
+        let name = self.host().label();
+        match self.source() {
+            Some(InteractionSource::CodexAppServer) => format!("{name} · app-server"),
+            Some(InteractionSource::Hook) => format!("{name} · Hook"),
+            None => name.to_owned(),
+        }
     }
     fn same(&self, other: &Self) -> bool {
-        std::mem::discriminant(self) == std::mem::discriminant(other)
-            && self.id() == other.id()
-            && self.host() == other.host()
-            && self.session() == other.session()
-            && self.time() == other.time()
-            && self.mode() == other.mode()
+        match (self, other) {
+            (Self::Structured(a), Self::Structured(b)) => same_request(a, b),
+            (Self::Legacy(a, reply_a), Self::Legacy(b, reply_b)) => a == b && reply_a == reply_b,
+            _ => false,
+        }
     }
+}
+
+fn same_request(a: &Interaction, b: &Interaction) -> bool {
+    a.id == b.id
+        && a.host == b.host
+        && a.session_id == b.session_id
+        && a.source == b.source
+        && a.created_at == b.created_at
+        && a.expires_at == b.expires_at
+        && a.kind == b.kind
+        && a.title == b.title
+        && a.questions == b.questions
+        && a.permission == b.permission
 }
 
 #[derive(Default)]
 pub(super) struct Tasks {
+    pub(super) enhanced: bool,
+    listing: bool,
     entries: Vec<(u32, Entry)>,
     next: u32,
     review: Option<(u32, u32, Vec<u16>)>,
@@ -208,9 +244,7 @@ fn current(state: &AppState) -> Vec<Entry> {
         entries.push(Entry::Legacy(p, can_reply));
     }
     entries.retain(Entry::available);
-    entries.sort_by(|a, b| {
-        (a.host().as_str(), a.time(), a.id()).cmp(&(b.host().as_str(), b.time(), b.id()))
-    });
+
     entries
 }
 
@@ -225,8 +259,9 @@ fn outcome(code: u8) -> (u8, Vec<u8>) {
 }
 
 impl Tasks {
-    pub async fn poll(&mut self, state: &AppState) -> Option<(u8, Vec<u8>)> {
-        if locked() {
+    pub async fn poll(&mut self, state: &AppState, locked: bool) -> Option<(u8, Vec<u8>)> {
+        if locked {
+            self.listing = false;
             self.entries.clear();
             self.review = None;
             self.completed.clear();
@@ -234,13 +269,43 @@ impl Tasks {
             self.viewed = None;
             return None;
         }
-        if self
-            .viewed
-            .is_some_and(|token| self.entry(state, token).is_none())
-        {
+        if self.enhanced && self.listing {
+            let now = current(state);
+            if now.len() != self.entries.len()
+                || self
+                    .entries
+                    .iter()
+                    .any(|(_, e)| !now.iter().any(|n| n.same(e)))
+            {
+                self.listing = false;
+                return Some(outcome(12));
+            }
+        }
+        if let Some(token) = self.viewed.filter(|&t| self.entry(state, t).is_none()) {
             self.viewed = None;
             self.review = None;
-            return Some(outcome(8));
+            let mut end = outcome(8);
+            if self.enhanced {
+                if let Some((_, old)) = self.entries.iter().find(|(id, _)| *id == token) {
+                    let core = state.core.lock().unwrap();
+                    let status = match old {
+                        Entry::Structured(request) => core
+                            .interaction(old.id())
+                            .filter(|i| same_request(i, request))
+                            .map(|i| i.state),
+                        Entry::Legacy(..) => None,
+                    };
+                    end.1[0] = match status {
+                        Some(InteractionState::Cancelled) => 9,
+                        Some(InteractionState::Expired) => 10,
+                        Some(InteractionState::Confirmed | InteractionState::Answered) => 11,
+                        _ if !old.available() => 10,
+                        _ => 8,
+                    };
+                }
+                end.1.extend(token.to_le_bytes());
+            }
+            return Some(end);
         }
         let core = state.core.lock().unwrap();
         let (index, status) =
@@ -255,11 +320,17 @@ impl Tasks {
                     (status != Some(InteractionState::Answered)).then_some((index, status))
                 })?;
         let (token, _, _) = self.completed.swap_remove(index);
-        let mut result = outcome(if status == Some(InteractionState::Confirmed) {
-            5
-        } else {
-            6
+        let mut result = outcome(match status {
+            Some(InteractionState::Confirmed) => 5,
+            Some(InteractionState::Cancelled) if self.enhanced => 9,
+            Some(InteractionState::Expired) if self.enhanced => 10,
+            _ => 6,
         });
+        if let Some((t, _, code)) = &mut self.cached_submit {
+            if *t == token {
+                *code = result.1[0];
+            }
+        }
         result.1.extend(token.to_le_bytes());
         Some(result)
     }
@@ -269,14 +340,17 @@ impl Tasks {
         state: &AppState,
         kind: u8,
         data: &[u8],
-        generation: u64,
+        peer: &Peer<'_>,
     ) -> Option<(u8, Vec<u8>)> {
         let nonce = data.get(..4)?;
+        if nonce == [0; 4] {
+            return None;
+        }
         let data = &data[4..];
         let response = if locked() {
             None
         } else if kind == TASK_ACTION {
-            self.action(state, data, generation).await
+            self.action(state, data, peer).await
         } else {
             self.query(state, data).await
         };
@@ -306,8 +380,18 @@ impl Tasks {
         let (&op, rest) = data.split_first()?;
         // UI requests specify the physical screen width using its orientation flag.
         let (&orientation, rest) = rest.split_first()?;
+        if orientation > 1 {
+            return None;
+        }
         let width = if orientation == 1 { 728 } else { 424 };
         if op == 0 {
+            let filter = match (self.enhanced, rest) {
+                (false, [_]) | (true, [_, 255]) => None,
+                (true, [_, slot]) => Some(*super::companion::HOSTS.get(*slot as usize)?),
+                _ => return None,
+            };
+            self.review = None;
+            self.listing = true;
             self.viewed = None;
             let page = *rest.first()? as usize;
             let now = current(state);
@@ -321,23 +405,26 @@ impl Tasks {
                 self.entries.push((self.next, entry));
             }
             self.entries.sort_by(|(_, a), (_, b)| {
-                (a.host().as_str(), a.time(), a.id()).cmp(&(b.host().as_str(), b.time(), b.id()))
+                (a.deadline(), a.time(), a.id()).cmp(&(b.deadline(), b.time(), b.id()))
             });
             const ROWS: usize = 5;
-            let rows: Vec<_> = self.entries.iter().skip(page * ROWS).take(ROWS).collect();
-            let mut payload = vec![
-                0,
-                rows.len() as u8,
-                u8::from(self.entries.len() > page * ROWS + ROWS),
-            ];
-            for (id, _) in &rows {
-                payload.extend(id.to_le_bytes());
-            }
+            let mut iter = self
+                .entries
+                .iter()
+                .filter(|(_, e)| filter.is_none_or(|h| h == e.host()))
+                .skip(page * ROWS);
+            let rows: Vec<_> = iter.by_ref().take(ROWS).collect();
+            let mut payload = vec![0, rows.len() as u8, u8::from(iter.next().is_some())];
             let text = rows
                 .iter()
                 .map(|(_, entry)| {
                     let tag = match entry.mode() {
-                        0 => "回应用",
+                        0 => "仅提醒",
+                        2 if matches!(entry.host(), HostId::Gemini | HostId::Antigravity)
+                            && entry.source() == Some(InteractionSource::Hook) =>
+                        {
+                            "调用前确认"
+                        }
                         2 => "待授权",
                         _ => "可作答",
                     };
@@ -346,18 +433,33 @@ impl Tasks {
                         .split_whitespace()
                         .collect::<Vec<_>>()
                         .join(" ");
-                    format!("{} · {}\n{}", entry.host().label(), tag, title)
+                    format!("{} · {}\n{}", tag, entry.origin(), title)
                 })
                 .collect::<Vec<_>>()
                 .join("\n");
-            let image =
-                Self::image(state, json!({"type":"rows", "text":text, "width":width})).await?;
+            let image = Self::image(
+                state,
+                json!({"type":"rows", "text":text, "width":width, "countdown":self.enhanced}),
+            )
+            .await?;
+            let at = now_ms();
+            for (id, entry) in rows {
+                payload.extend(id.to_le_bytes());
+                if self.enhanced {
+                    payload.extend(entry.remaining(at).to_le_bytes());
+                }
+            }
             if locked() || payload.len() + image.len() > super::secure::MAX_PAYLOAD {
                 return None;
             }
             payload.extend(image);
             return Some((TASK_RESULT, payload));
         }
+        if op != 1 || rest.len() != 6 {
+            return None;
+        }
+        self.listing = false;
+        self.review = None;
         let token = u32_at(rest, 0)?;
         let question = *rest.get(4)?;
         let page = *rest.get(5)?;
@@ -377,7 +479,7 @@ impl Tasks {
             })
             .collect::<Vec<_>>()
             .join("\n");
-        let text = format!("{}\n{}\n{}", entry.host().label(), text, options);
+        let text = format!("{}\n{}\n{}", entry.origin(), text, options);
         let mut header = vec![1];
         header.extend(token.to_le_bytes());
         header.extend([
@@ -392,13 +494,16 @@ impl Tasks {
             multi as u8,
             custom as u8,
         ]);
-        header.extend(
-            Self::image(
-                state,
-                json!({"type":"text", "text":text, "page":page, "width":width}),
-            )
-            .await?,
-        );
+        let image = Self::image(
+            state,
+            json!({"type":"text", "text":text, "page":page, "width":width}),
+        )
+        .await?;
+        let fresh = self.entry(state, token)?;
+        if self.enhanced {
+            header.extend(fresh.remaining(now_ms()).to_le_bytes());
+        }
+        header.extend(image);
         Some((TASK_RESULT, header))
     }
 
@@ -413,7 +518,7 @@ impl Tasks {
         &mut self,
         state: &AppState,
         data: &[u8],
-        generation: u64,
+        peer: &Peer<'_>,
     ) -> Option<(u8, Vec<u8>)> {
         let (&action, data) = data.split_first()?;
         let token = u32_at(data, 0)?;
@@ -426,7 +531,7 @@ impl Tasks {
         }
         let entry = self.entry(state, token)?;
         match action {
-            0 if entry.mode() == 0 => {
+            0 if entry.mode() == 0 && data.len() == 4 => {
                 let Entry::Legacy(prompt, _) = entry else {
                     return None;
                 };
@@ -446,7 +551,7 @@ impl Tasks {
                     .await
                     .then(|| outcome(2))
             }
-            2 if entry.mode() != 0 => {
+            2 if entry.mode() != 0 && self.viewed == Some(token) => {
                 let orientation = *data.get(4)?;
                 let page = *data.get(5)?;
                 let choices = checked_choices(&entry, data.get(6..)?, true)?;
@@ -454,7 +559,10 @@ impl Tasks {
                     Some((id, code, prior)) if *id == token && *prior == choices => *code,
                     _ => rand::random::<u32>().max(1),
                 };
-                let mut summary = vec![entry.host().label().to_owned()];
+                if orientation > 1 {
+                    return None;
+                }
+                let mut summary = vec![entry.origin()];
                 for (index, mask) in choices.iter().enumerate() {
                     let (question, options, _, _) = entry.question(index)?;
                     if entry.mode() == 2 {
@@ -474,69 +582,40 @@ impl Tasks {
                     json!({"type":"text", "text":summary.join("\n"), "page":page, "width":width}),
                 )
                 .await?;
+                let fresh = self.entry(state, token)?;
                 self.review = Some((token, code, choices));
                 let mut message = vec![2];
                 message.extend(token.to_le_bytes());
                 message.extend(code.to_le_bytes());
+                if self.enhanced {
+                    message.extend(fresh.remaining(now_ms()).to_le_bytes());
+                }
                 message.extend(image);
                 Some((TASK_RESULT, message))
             }
             3 if data.len() == 8 => {
                 let (review_token, code, _) = self.review.as_ref()?;
+                if crate::ingress::check_source(state, entry.host(), entry.source()).is_err() {
+                    self.review = None;
+                    self.viewed = None;
+                    return Some(outcome(if self.enhanced { 9 } else { 6 }));
+                }
                 if token != *review_token
                     || u32_at(data, 4)? != *code
                     || locked()
-                    || !state.device_link.is_current(generation)
-                    || state.device_trust.binding().is_none()
+                    || !peer.active(state)
                 {
                     return None;
                 }
                 let (_, code, choices) = self.review.take()?;
                 let result = match entry {
                     Entry::Structured(i) => {
-                        let answer = if i.kind == InteractionKind::Permission {
-                            InteractionAnswer {
-                                decision: Some(if choices[0] == 1 {
-                                    InteractionDecision::AllowOnce
-                                } else {
-                                    InteractionDecision::Reject
-                                }),
-                                ..Default::default()
-                            }
-                        } else {
-                            InteractionAnswer {
-                                answers: i
-                                    .questions
-                                    .iter()
-                                    .zip(choices)
-                                    .map(|(q, mask)| InteractionAnswerItem {
-                                        id: q.id.clone(),
-                                        selected: q
-                                            .options
-                                            .iter()
-                                            .enumerate()
-                                            .filter(|(index, _)| mask & (1 << index) != 0)
-                                            .map(|(_, opt)| opt.label.clone())
-                                            .collect(),
-                                        custom: None,
-                                    })
-                                    .collect(),
-                                decision: None,
-                            }
-                        };
-                        let result = {
-                            let mut core = state.core.lock().unwrap();
-                            if !core.interaction(&i.id).is_some_and(|req| {
-                                req.state == InteractionState::Pending
-                                    && req.created_at == i.created_at
-                                    && req.session_id == i.session_id
-                                    && req.host == i.host
-                            }) {
-                                return None;
-                            }
-                            core.answer_interaction(&i.id, answer, now_ms())
-                        };
-                        if result != InteractionUpdate::Updated {
+                        if !commit_structured(
+                            &mut state.core.lock().unwrap(),
+                            &i,
+                            &choices,
+                            now_ms(),
+                        ) {
                             return None;
                         }
                         if self.completed.len() == 16 {
@@ -571,6 +650,56 @@ impl Tasks {
             _ => None,
         }
     }
+}
+
+// Re-read under the core lock, including the exact owner of a reused request ID.
+fn commit_structured(
+    core: &mut islet_core::CoreState,
+    i: &Interaction,
+    choices: &[u16],
+    now: i64,
+) -> bool {
+    if !core
+        .interaction(&i.id)
+        .is_some_and(|req| req.state == InteractionState::Pending && same_request(req, i))
+    {
+        return false;
+    }
+    let answer = if i.kind == InteractionKind::Permission {
+        let decision = match choices {
+            [1] => InteractionDecision::AllowOnce,
+            [2] => InteractionDecision::Reject,
+            _ => return false,
+        };
+        InteractionAnswer {
+            decision: Some(decision),
+            ..Default::default()
+        }
+    } else {
+        if i.questions.len() != choices.len() {
+            return false;
+        }
+        InteractionAnswer {
+            answers: i
+                .questions
+                .iter()
+                .zip(choices)
+                .map(|(q, mask)| InteractionAnswerItem {
+                    id: q.id.clone(),
+                    selected: q
+                        .options
+                        .iter()
+                        .enumerate()
+                        .filter(|(index, _)| *mask & (1 << index) != 0)
+                        .map(|(_, opt)| opt.label.clone())
+                        .collect(),
+                    custom: None,
+                })
+                .collect(),
+            decision: None,
+        }
+    };
+    core.answer_interaction(&i.id, answer, now) == InteractionUpdate::Updated
 }
 
 fn checked_choices(entry: &Entry, bytes: &[u8], complete: bool) -> Option<Vec<u16>> {
@@ -677,6 +806,99 @@ mod tests {
             },
             replyable,
         )
+    }
+
+    #[test]
+    fn structured_replies_keep_origin_and_require_a_live_one_time_decision() {
+        for host in super::super::companion::HOSTS {
+            for (mask, expected) in [
+                (1, InteractionDecision::AllowOnce),
+                (2, InteractionDecision::Reject),
+            ] {
+                let mut core = islet_core::CoreState::new();
+                let request: islet_core::InteractionRequest = serde_json::from_value(json!({
+                    "id": "a", "host": host, "sessionId": "session", "kind": "permission",
+                    "expiresInMs": 1500, "permission": {"toolName": "test"}
+                }))
+                .unwrap();
+                let source = match host {
+                    HostId::Dsh | HostId::Generic => None,
+                    _ => Some(InteractionSource::Hook),
+                };
+                let (_, item) = core.create_from(request, source, 100);
+                let item = item.unwrap();
+                let mut other = item.clone();
+                other.source = Some(InteractionSource::CodexAppServer);
+                assert!(!commit_structured(&mut core, &other, &[mask], 500));
+                other.source = item.source;
+                other.permission.as_mut().unwrap().tool_name = "changed".into();
+                assert!(!Entry::Structured(item.clone()).same(&Entry::Structured(other.clone())));
+                assert!(!commit_structured(&mut core, &other, &[mask], 500));
+                assert!(!commit_structured(&mut core, &item, &[3], 500));
+                assert!(commit_structured(&mut core, &item, &[mask], 500));
+                assert!(!commit_structured(&mut core, &item, &[mask], 501));
+                assert_eq!(
+                    core.interaction("a")
+                        .unwrap()
+                        .answer
+                        .as_ref()
+                        .unwrap()
+                        .decision,
+                    Some(expected)
+                );
+                if let Some(source) = source {
+                    assert!(core.revoke_source(host, source, 600));
+                    assert!(core.interaction("a").unwrap().answer.is_none());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn maximum_question_set_keeps_labels_and_expires_without_a_late_answer() {
+        let mut core = islet_core::CoreState::new();
+        let questions: Vec<_> = (0..16)
+            .map(|i| {
+                json!({
+                    "id": format!("q{i}"), "question": "请选择", "multiSelect": true,
+                    "options": (0..16).map(|n| json!({"label": format!("选项 {n}")})).collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        let mut request: islet_core::InteractionRequest = serde_json::from_value(json!({
+            "id": "batch", "host": "codex", "sessionId": "s", "kind": "question",
+            "questions": questions, "expiresInMs": 1000
+        }))
+        .unwrap();
+        for id in ["batch", "late"] {
+            request.id = id.into();
+            let (_, item) = core.create_from(
+                request.clone(),
+                Some(InteractionSource::CodexAppServer),
+                100,
+            );
+            let item = item.unwrap();
+            let entry = Entry::Structured(item.clone());
+            let choices = checked_choices(&entry, &[1, 128].repeat(16), true).unwrap();
+            assert_eq!(entry.remaining(1075), 25);
+            assert_eq!(entry.remaining(1101), 0);
+            if id == "late" {
+                assert!(!commit_structured(&mut core, &item, &choices, 1100));
+                assert!(core.interaction(id).unwrap().answer.is_none());
+            } else {
+                assert!(commit_structured(&mut core, &item, &choices, 1075));
+                let answers = &core
+                    .interaction(id)
+                    .unwrap()
+                    .answer
+                    .as_ref()
+                    .unwrap()
+                    .answers;
+                assert_eq!(answers.len(), 16);
+                assert_eq!(answers[15].id, "q15");
+                assert_eq!(answers[15].selected, ["选项 0", "选项 15"]);
+            }
+        }
     }
 
     #[test]

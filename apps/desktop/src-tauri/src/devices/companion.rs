@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 const FAILURE: &str = "伴侣设备安全连接已中断";
 const PET_LIMIT: usize = 8 * 1024 * 1024 - 2 * 4096;
-const HOSTS: [HostId; 7] = [
+pub(super) const HOSTS: [HostId; 8] = [
     HostId::ClaudeCode,
     HostId::Codex,
     HostId::Workbuddy,
@@ -25,18 +25,23 @@ const HOSTS: [HostId; 7] = [
     HostId::Antigravity,
     HostId::Dsh,
     HostId::Generic,
+    HostId::Gemini,
 ];
 
 fn check<T>(result: std::io::Result<T>) -> Result<T, String> {
     result.map_err(|_| FAILURE.into())
 }
 
-fn snapshot(state: &AppState, locked: bool) -> Vec<u8> {
-    let capture = state.capture(false);
+fn snapshot(
+    capture: &crate::state::WindowSnapshot,
+    locked: bool,
+    enhanced: bool,
+    reduced: bool,
+) -> Vec<u8> {
     let mood = if locked {
-        PetMood::Idle
+        &PetMood::Idle
     } else {
-        capture.snapshot.pet.mood
+        &capture.snapshot.pet.mood
     };
     let mood = match mood {
         PetMood::Idle => 0,
@@ -45,20 +50,16 @@ fn snapshot(state: &AppState, locked: bool) -> Vec<u8> {
         PetMood::Celebrating => 3,
         PetMood::Failed => 4,
     };
-    let mut data = vec![
-        u8::from(locked),
-        mood,
-        u8::from(state.settings.get().settings.reduced_motion),
-    ];
-    // Protocol v1 has seven slots. Group Gemini CLI with the generic indicator.
+    let mut data = vec![u8::from(locked), mood, u8::from(reduced)];
+    // Preserve the original seven-slot v2 layout when ALPN is absent.
     let slot = |id| {
-        if id == HostId::Gemini {
+        if !enhanced && id == HostId::Gemini {
             HostId::Generic
         } else {
             id
         }
     };
-    for host in HOSTS {
+    for host in HOSTS.into_iter().take(if enhanced { 8 } else { 7 }) {
         let work = capture
             .snapshot
             .sessions
@@ -166,9 +167,42 @@ async fn render_pet(app: tauri::AppHandle, pet_id: String) -> Option<Pet> {
 
 type Notifications = Pin<Box<dyn Stream<Item = ValueNotification> + Send>>;
 
+#[derive(Debug, PartialEq, Eq)]
+enum LinkStatus {
+    Active,
+    Paused,
+    Revoked,
+}
+
+pub(super) struct Peer<'a> {
+    device_id: &'a str,
+    generation: u64,
+    pin: Option<[u8; 32]>,
+}
+
+impl Peer<'_> {
+    fn status(&self, binding: Option<Binding>) -> LinkStatus {
+        match binding {
+            Some(b) if b.device_id == self.device_id && Some(b.pin) == self.pin => {
+                if b.paused {
+                    LinkStatus::Paused
+                } else {
+                    LinkStatus::Active
+                }
+            }
+            _ => LinkStatus::Revoked,
+        }
+    }
+
+    pub(super) fn active(&self, state: &AppState) -> bool {
+        state.device_link.is_current(self.generation)
+            && self.status(state.device_trust.binding()) == LinkStatus::Active
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn run(
-    state: &AppState,
+    state: &std::sync::Arc<AppState>,
     peripheral: &Peripheral,
     write: &Characteristic,
     notifications: &mut Notifications,
@@ -187,6 +221,11 @@ pub(super) async fn run(
         .connect(binding.as_ref().map(|entry| entry.pin))?;
     let started = Instant::now();
     let mut ready = false;
+    let mut peer = Peer {
+        device_id,
+        generation,
+        pin: None,
+    };
     let mut approved = false;
     let mut had_candidate = false;
     let mut last_state = Vec::new();
@@ -197,6 +236,7 @@ pub(super) async fn run(
     let mut checked = Instant::now();
     let mut retry_at = None;
     let mut pet: Option<Pet> = None;
+    let mut status = super::host_status::StatusQuery::default();
     let mut task_session = super::tasks::Tasks::default();
     let mut render_job: Option<tokio::task::JoinHandle<Option<Pet>>> = None;
     let mut tick = tokio::time::interval(Duration::from_millis(100));
@@ -236,6 +276,8 @@ pub(super) async fn run(
                             last_heartbeat = Instant::now();
                             last_response = last_heartbeat;
                             ready = true;
+                            peer.pin = Some(pin);
+                            task_session.enhanced = channel.enhanced();
                             eprintln!("[islet-pet] Companion trust established");
                         }
                         REVOKE if ready && payload.is_empty() => {
@@ -260,10 +302,17 @@ pub(super) async fn run(
                                 pet = None;
                             }
                         }
+                        HOST_QUERY if ready && channel.enhanced() => {
+                            if !peer.active(state) { return Err(FAILURE.into()); }
+                            if !super::tasks::locked() && !status.request(state, &payload) { return Err(FAILURE.into()); }
+                        }
                         TASK_QUERY | TASK_ACTION if ready => {
                             if *cancel.borrow() || !state.device_link.is_current(generation) { return Ok(()); }
-                            if let Some(result) = task_session.receive(state, kind, &payload, generation).await {
-                                check(channel.send(result.0, &result.1))?;
+                            if !peer.active(state) { return Err(FAILURE.into()); }
+                            if let Some(result) = task_session.receive(state, kind, &payload, &peer).await {
+                                if !super::tasks::locked() && peer.active(state) {
+                                    check(channel.send(result.0, &result.1))?;
+                                }
                             }
                         }
                         _ => return Err(FAILURE.into()),
@@ -287,10 +336,16 @@ pub(super) async fn run(
                     }
                     continue;
                 }
-                if state.device_trust.binding().is_none() {
-                    check(channel.send(REVOKE, &[]))?;
-                    flush(peripheral, write, &mut channel, value_bytes).await?;
-                    return Err("已解除设备信任".into());
+                if !state.device_link.is_current(generation) { return Ok(()); }
+                match peer.status(state.device_trust.binding()) {
+                    LinkStatus::Active => {}
+                    // Disconnect pauses auto-reconnect before signalling cancellation.
+                    LinkStatus::Paused => return Ok(()),
+                    LinkStatus::Revoked => {
+                        check(channel.send(REVOKE, &[]))?;
+                        flush(peripheral, write, &mut channel, value_bytes).await?;
+                        return Err("已解除设备信任".into());
+                    }
                 }
                 if last_response.elapsed() >= Duration::from_secs(18) { return Err("设备心跳超时".into()); }
                 if last_heartbeat.elapsed() >= Duration::from_secs(3) {
@@ -298,12 +353,16 @@ pub(super) async fn run(
                     last_heartbeat = Instant::now();
                 }
                 let locked = super::tasks::locked();
-                let data = snapshot(state, locked);
+                let data = snapshot(&state.capture(false), locked, channel.enhanced(), state.settings.get().settings.reduced_motion);
                 if data != last_state {
                     check(channel.send(SNAPSHOT, &data))?;
                     last_state = data;
                 }
-                if let Some(message) = task_session.poll(state).await {
+                if locked { status = Default::default(); }
+                else if let Some(reply) = status.poll().await {
+                    check(channel.send(HOST_RESULT, &reply))?;
+                }
+                if let Some(message) = task_session.poll(state, locked).await {
                     let mut payload = vec![0; 4];
                     payload.extend(message.1);
                     check(channel.send(message.0, &payload))?;
@@ -361,4 +420,57 @@ async fn flush(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::WindowSnapshots;
+    use std::sync::Mutex;
+
+    #[test]
+    fn disconnect_preserves_the_pin_but_no_longer_accepts_tasks() {
+        let peer = Peer {
+            device_id: "board",
+            generation: 7,
+            pin: Some([5; 32]),
+        };
+        let mut binding = Binding {
+            device_id: "board".into(),
+            pin: [5; 32],
+            paused: false,
+        };
+        assert_eq!(peer.status(Some(binding.clone())), LinkStatus::Active);
+        binding.paused = true;
+        assert_eq!(peer.status(Some(binding.clone())), LinkStatus::Paused);
+        binding.paused = false;
+        binding.pin = [8; 32];
+        assert_eq!(peer.status(Some(binding.clone())), LinkStatus::Revoked);
+        binding.pin = [5; 32];
+        binding.device_id = "other".into();
+        assert_eq!(peer.status(Some(binding)), LinkStatus::Revoked);
+        assert_eq!(peer.status(None), LinkStatus::Revoked);
+    }
+
+    #[test]
+    fn snapshot_keeps_old_slots_and_redacts_all_eight_when_locked() {
+        let mut s =
+            WindowSnapshots::default().capture(&Mutex::new(islet_core::CoreState::new()), false);
+        for (slot, host) in HOSTS.iter().enumerate() {
+            for i in 0..=slot {
+                s.island_status
+                    .pending_ids
+                    .push((*host, slot.to_string(), i.to_string()));
+            }
+        }
+        assert_eq!(
+            &snapshot(&s, false, true, false)[3..],
+            &[0, 1, 0, 2, 0, 3, 0, 4, 0, 5, 0, 6, 0, 7, 0, 8]
+        );
+        assert_eq!(
+            &snapshot(&s, false, false, false)[3..],
+            &[0, 1, 0, 2, 0, 3, 0, 4, 0, 5, 0, 6, 0, 15]
+        );
+        assert_eq!(&snapshot(&s, true, true, true)[3..], &[0; 16]);
+    }
 }

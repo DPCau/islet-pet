@@ -438,7 +438,7 @@ static void gatts_event_handler(esp_gatts_cb_event_t event, esp_gatt_if_t gatts_
             }
         } else {
             s_gatt_ready = true;
-            ESP_LOGI(TAG, "GATT service ready (v1 and v2)");
+            ESP_LOGI(TAG, "GATT service ready (v1, v2 and v3)");
             try_start_advertising();
         }
         break;

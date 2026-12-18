@@ -1,7 +1,8 @@
-//! Optional companion device link. This module has no access to host ingress or credentials.
+//! Optional companion device link. Host checks stay local to the desktop.
 
 mod companion;
 mod connection;
+mod host_status;
 pub(crate) mod secure;
 pub(crate) mod tasks;
 

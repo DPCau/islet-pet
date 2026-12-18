@@ -30,7 +30,10 @@ void app_main(void)
     islet_ui_create(enabled, orientation);
     board_display_unlock();
 
-    if (!enabled) return;
+    if (!enabled) {
+        ESP_LOGI(TAG, "Bluetooth disabled in settings");
+        return;
+    }
     bootloader_random_enable();
     const esp_err_t ble = islet_ble_server_start();
     if (ble != ESP_OK) {

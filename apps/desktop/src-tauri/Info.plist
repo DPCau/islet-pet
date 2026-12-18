@@ -3,6 +3,6 @@
 <plist version="1.0">
 <dict>
   <key>NSBluetoothAlwaysUsageDescription</key>
-  <string>用于在你主动扫描时列出附近广播 Islet Pet 协议服务的蓝牙设备，并仅连接你在设置中选择的设备；不会自动连接。</string>
+  <string>用于查找并连接你选择的伴侣设备，同步桌宠与待办。仅对已信任的设备自动重连，主动断开后暂停重连。</string>
 </dict>
 </plist>

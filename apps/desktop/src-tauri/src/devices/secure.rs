@@ -190,6 +190,7 @@ impl SecureChannel {
                     PrivatePkcs8KeyDer::from(identity.key).into(),
                 )
                 .map_err(|_| "电脑设备身份无效".to_owned())?;
+        config.alpn_protocols = vec![V3.to_vec()];
         config.resumption = rustls::client::Resumption::disabled();
         let tls = ClientConnection::new(
             Arc::new(config),
@@ -200,6 +201,9 @@ impl SecureChannel {
             tls,
             plain: Vec::new(),
         })
+    }
+    pub fn enhanced(&self) -> bool {
+        self.tls.alpn_protocol() == Some(V3)
     }
     pub fn peer(&self) -> Option<([u8; 32], String)> {
         if self.tls.is_handshaking() {
@@ -271,6 +275,9 @@ pub const TASK_ACTION: u8 = 22;
 pub const TASK_OUTCOME: u8 = 23;
 pub const PAUSE: u8 = 24;
 pub const HEARTBEAT: u8 = 25;
+pub const HOST_QUERY: u8 = 26;
+pub const HOST_RESULT: u8 = 27;
+const V3: &[u8] = b"islet-companion/3";
 
 #[cfg(test)]
 #[allow(deprecated)]
@@ -282,7 +289,7 @@ mod tests {
         Identity::generate(name).unwrap()
     }
 
-    fn server(client: &Identity, board: Identity) -> ServerConnection {
+    fn server(client: &Identity, board: Identity, enhanced: bool) -> ServerConnection {
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let mut roots = RootCertStore::empty();
         roots.add(client.cert.clone().into()).unwrap();
@@ -292,7 +299,7 @@ mod tests {
         )
         .build()
         .unwrap();
-        let config = ServerConfig::builder_with_provider(provider)
+        let mut config = ServerConfig::builder_with_provider(provider)
             .with_protocol_versions(&[&rustls::version::TLS13])
             .unwrap()
             .with_client_cert_verifier(client_verifier)
@@ -301,6 +308,9 @@ mod tests {
                 PrivatePkcs8KeyDer::from(board.key).into(),
             )
             .unwrap();
+        if enhanced {
+            config.alpn_protocols = vec![V3.to_vec()];
+        }
         ServerConnection::new(Arc::new(config)).unwrap()
     }
 
@@ -328,10 +338,11 @@ mod tests {
         let desktop = identity("islet-desktop");
         let board = identity("islet-board");
         let pin = Sha256::digest(&board.cert).into();
-        let mut server = server(&desktop, board);
+        let mut server = server(&desktop, board, false);
         let mut client = SecureChannel::new(desktop, Some(pin)).unwrap();
         exchange(&mut client, &mut server).unwrap();
         exchange(&mut client, &mut server).unwrap();
+        assert!(!client.enhanced());
         let shared = server
             .export_keying_material([0; 4], b"EXPORTER-Islet-device-confirmation", None)
             .unwrap();
@@ -352,9 +363,22 @@ mod tests {
     }
 
     #[test]
+    fn both_peers_must_negotiate_the_eight_host_profile() {
+        let desktop = identity("islet-desktop");
+        let board = identity("islet-board");
+        let mut server = server(&desktop, board, true);
+        let mut client = SecureChannel::new(desktop, None).unwrap();
+        assert!(!client.enhanced());
+        exchange(&mut client, &mut server).unwrap();
+        exchange(&mut client, &mut server).unwrap();
+        assert!(client.enhanced());
+        assert_eq!(server.alpn_protocol(), Some(V3));
+    }
+
+    #[test]
     fn pinned_identity_change_stops_the_handshake() {
         let desktop = identity("islet-desktop");
-        let mut server = server(&desktop, identity("islet-board"));
+        let mut server = server(&desktop, identity("islet-board"), true);
         let mut client = SecureChannel::new(desktop, Some([0; 32])).unwrap();
         let error = exchange(&mut client, &mut server).unwrap_err();
         assert!(

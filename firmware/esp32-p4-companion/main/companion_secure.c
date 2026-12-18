@@ -19,6 +19,7 @@
 #include "touch_self_test.h"
 #include "companion_content.h"
 
+#define V3_ALPN "islet-companion/3"
 #define TRUST 1
 #define READY 2
 #define REVOKE 4
@@ -187,6 +188,8 @@ static bool serve(mbedtls_ssl_context *ssl, session_t *session)
     const uint32_t code = ((uint32_t)exporter[0] << 24 | (uint32_t)exporter[1] << 16 |
                            (uint32_t)exporter[2] << 8 | exporter[3]) % 1000000;
     if (!session->has_pin) update_ui(ISLET_UI_LINK_CONFIRM_DEVICE, code);
+    const char *protocol = mbedtls_ssl_get_alpn_protocol(ssl);
+    const bool enhanced = protocol && strcmp(protocol, V3_ALPN) == 0;
     const TickType_t start = xTaskGetTickCount();
     TickType_t last_rx = start;
     bool remote = false, ready = false;
@@ -229,7 +232,9 @@ static bool serve(mbedtls_ssl_context *ssl, session_t *session)
                 goto done;
             } else if (ready && buffer[0] == HEARTBEAT && len == 0) {
                 if (!send_tls(ssl, HEARTBEAT, NULL, 0)) goto done;
-            } else if (!ready || !companion_content_receive(buffer[0], buffer + 3, len)) goto done;
+            } else if (buffer[0] == 3 && len != (enhanced ? 19u : 17u)) goto done;
+            else if (buffer[0] == 27 && !enhanced) goto done;
+            else if (!ready || !companion_content_receive(buffer[0], buffer + 3, len)) goto done;
             have -= len + 3;
             memmove(buffer, buffer + len + 3, have);
         }
@@ -259,6 +264,8 @@ static int run_tls(session_t *session)
         (result = mbedtls_x509_crt_parse_der(&cert, id.cert, id.cert_len)) != 0 ||
         (result = mbedtls_ssl_config_defaults(&config, MBEDTLS_SSL_IS_SERVER, MBEDTLS_SSL_TRANSPORT_STREAM, MBEDTLS_SSL_PRESET_DEFAULT)) != 0)
         goto done;
+    static const char *protocols[] = {V3_ALPN, NULL};
+    if ((result = mbedtls_ssl_conf_alpn_protocols(&config, protocols)) != 0) goto done;
     mbedtls_ssl_conf_min_tls_version(&config, MBEDTLS_SSL_VERSION_TLS1_3);
     mbedtls_ssl_conf_max_tls_version(&config, MBEDTLS_SSL_VERSION_TLS1_3);
     mbedtls_ssl_conf_authmode(&config, MBEDTLS_SSL_VERIFY_REQUIRED);

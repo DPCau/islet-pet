@@ -5,7 +5,7 @@ import type { PetImage, PetMood } from "./types";
 
 type Job = { type: "pet"; petId: string; name: string; custom: boolean; staticOnly?: boolean } |
   { type: "text"; text: string; width: number; page: number } |
-  { type: "rows"; text: string; width: number };
+  { type: "rows"; text: string; width: number; countdown?: boolean };
 const moods: PetMood[] = ["idle", "working", "waiting", "celebrating", "failed"];
 const rows = ["idle", "running", "waiting", "jumping", "failed"];
 
@@ -124,7 +124,7 @@ async function text(content: string, width: number, page: number) {
   return bitmap(ctx, width, height, lines.length > (page + 1) * rowsPerPage);
 }
 
-async function taskRows(content: string, width: number) {
+async function taskRows(content: string, width: number, countdown = false) {
   const lines = content ? content.split("\n") : ["没有待处理请求", ""];
   const height = Math.ceil(lines.length / 2) * 58;
   const ctx = context(width, height);
@@ -134,7 +134,7 @@ async function taskRows(content: string, width: number) {
   for (const [i, original] of lines.entries()) {
     const characters = Array.from(original).slice(0, 140);
     let shortened = characters.join("") !== original;
-    while (characters.length && ctx.measureText(characters.join("") + (shortened ? "…" : "")).width > width - 68) {
+    while (characters.length && ctx.measureText(characters.join("") + (shortened ? "…" : "")).width > width - (countdown ? 144 : 68)) {
       characters.pop();
       shortened = true;
     }
@@ -170,7 +170,7 @@ export function startBoardRenderer() {
     let data: string | null = null;
     try {
       const bytes = job.type === "pet" ? await pet(job.petId, job.name, job.custom, !!job.staticOnly)
-        : job.type === "rows" ? await taskRows(job.text, job.width) : await text(job.text, job.width, job.page);
+        : job.type === "rows" ? await taskRows(job.text, job.width, job.countdown) : await text(job.text, job.width, job.page);
       let binary = "";
       for (let i = 0; i < bytes.length; i += 16384) binary += String.fromCharCode(...bytes.subarray(i, i + 16384));
       data = btoa(binary);
