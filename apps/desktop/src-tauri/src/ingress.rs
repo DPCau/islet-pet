@@ -191,6 +191,11 @@ async fn post_events(
             "missing or invalid token",
         ));
     }
+    let _active = state
+        .updates
+        .activity
+        .try_read()
+        .map_err(|_| api_error(StatusCode::SERVICE_UNAVAILABLE, "restarting for update"))?;
     let events = parse_events(&body)?;
     let mut results = Vec::with_capacity(events.len());
     for event in events {
@@ -364,6 +369,11 @@ async fn post_interaction(
             "missing or invalid token",
         ));
     }
+    let _active = state
+        .updates
+        .activity
+        .try_read()
+        .map_err(|_| api_error(StatusCode::SERVICE_UNAVAILABLE, "restarting for update"))?;
     let parsed: InteractionRequest = parse_interaction_body(&body)?;
     let request = parsed
         .normalized(|| format!("islet-{}", uuid::Uuid::new_v4()))
@@ -377,7 +387,7 @@ async fn post_interaction(
         (outcome, interaction, core.revision() != before)
     };
     if changed {
-        if query.source == Some(InteractionSource::Hook) || host == HostId::Dsh {
+        if query.source.is_some() || host == HostId::Dsh {
             state.host_activity.lock().unwrap().insert(host, now_ms());
         }
         state.publish();
@@ -619,6 +629,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         Arc::new(AppState {
             core: Mutex::new(CoreState::new()),
+            updates: Default::default(),
             window_snapshots: WindowSnapshots::default(),
             devices: Mutex::default(),
             device_discovery: crate::devices::DeviceDiscovery::default(),
@@ -727,6 +738,9 @@ mod tests {
         let (status, created) = create(&state, "one").await;
         assert_eq!(status, StatusCode::ACCEPTED);
         assert_eq!(created["interaction"]["state"], "pending");
+        // Separate the quiet period after an event from pending/undelivered work.
+        state.host_activity.lock().unwrap().clear();
+        assert!(crate::updates::ensure_install_safe(&state).is_err());
         // Retrying the same request is idempotent, even with a later timestamp.
         let (status, duplicate) = create(&state, "one").await;
         assert_eq!(status, StatusCode::OK);
@@ -779,6 +793,7 @@ mod tests {
         .unwrap();
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["status"], "answered");
+        assert!(crate::updates::ensure_install_safe(&state).is_err());
         let Json(snapshot) = get_snapshot(State(state.clone()), auth()).await.unwrap();
         assert!(snapshot["interactions"][0].get("answer").is_none());
         assert!(!snapshot.to_string().contains("自定义内容XYZ"));
@@ -793,6 +808,7 @@ mod tests {
         .unwrap();
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["status"], "confirmed");
+        assert!(crate::updates::ensure_install_safe(&state).is_ok());
         let cancelled = cancel_interaction(State(state.clone()), auth(), Path("one".to_string()))
             .await
             .unwrap_err();

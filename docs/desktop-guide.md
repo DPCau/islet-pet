@@ -10,9 +10,19 @@
 
 在「设置 → 通用 → 应用入口」可以分别控制「在 Dock 中显示图标」和「在菜单栏显示图标」。关闭 Dock 后应用仍会运行，不会退出或隐藏灵动岛、桌宠。菜单栏图标开启后，左键图标会打开设置。两个入口都关闭时，仍可从灵动岛或桌宠打开设置。若两个浮窗也已关闭，可临时重新启动应用，macOS 的「重新打开」事件会把设置窗口带回来。
 
-### 检查更新的边界
+### 检查更新、应用内安装和 PKG 回退
 
-「设置 → 关于」中的检查更新会访问 GitHub Release API，并在发现新版本后打开对应发布页。当前版本没有后台定时检查、DMG 自动下载、SHA-256 校验、代码签名验证、应用替换、重启或回滚流程。请手动下载发布资产，按发布说明核对校验值，再将新版本拖入「应用程序」。
+「设置 → 关于与更新」默认在启动后检查一次，之后每 24 小时检查一次。检查只提示新版本，不会未经确认安装。可以手动点「立即检查」，也可以在关闭自动检查后继续手动检查。
+
+v0.2.0 和更早版本没有内置更新公钥。请先退出旧版，通过 PKG 或 DMG 手动安装一次 v0.2.1。PKG 直接安装到「应用程序」。应用采用 ad-hoc 签名，PKG 无 Apple 安装器签名，均未经公证。下载后核对同名 SHA-256 文件。首次打开受阻时，优先为当前文件选择「系统设置 → 隐私与安全性 → 仍要打开」。
+
+默认稳定版排除草稿和预览版。预览版频道也会接收较新的正式版本。新版本会在「关于」旁标记。点「下载并安装」后，应用下载所选版本，验证更新包签名及其绑定的版本，替换应用并请求重启。切换频道或代理后请重新检查。
+
+待处理交互、已作答但宿主尚未确认的请求、设备配对或数据传输会推迟安装。宿主刚发来交互、任务仍有近期活动时也会短暂等待。下载或等待期间可取消。应用开始替换后请勿退出。权限不足、网络或签名验证失败时，可以选择「下载 PKG」或打开发布记录获取 DMG。
+
+更新代理支持跟随系统、手动 HTTP/HTTPS/SOCKS5/SOCKS5H 和直连。版本查询、清单和更新包使用同一设置。浏览器下载 PKG 和 DMG 时使用浏览器自身的代理。
+
+「首次打开与系统安全」显示当前 Gatekeeper 状态。高级选项默认折叠。允许所有来源会影响整台 Mac，需二次确认和管理员认证。新版 macOS 可能只显示「任何来源」选项，需要在系统设置中确认。返回后可刷新状态，选择「恢复 Gatekeeper」重新启用保护。受管理的设备可能限制这项操作。
 
 ### 菜单栏灵动岛与桌宠
 
@@ -128,8 +138,15 @@ printf '%s' '{"hook_event_name":"SessionStart","session_id":"manual-1","cwd":"/t
 ## 本机打包
 
 ```bash
-# 生成 release/ 下的 DMG 和 SHA-256 文件，内含 islet-hook
+# 生成 release/ 下的 PKG、DMG 和 SHA-256 文件，内含 islet-hook
 pnpm package:macos
+
+# 需要应用内更新包时，在打包这一步提供密钥路径及对应密码
+TAURI_SIGNING_PRIVATE_KEY_PATH="$KEY_PATH" TAURI_SIGNING_PRIVATE_KEY_PASSWORD="$KEY_PASSWORD" pnpm package:macos
+pnpm release:manifest
+bash scripts/verify-macos-release.sh
 ```
 
-此命令在 macOS 上按本机架构打包，对内置 Hook 和应用进行 ad-hoc 签名并校验镜像。想调试 `.app` 可运行 `pnpm --filter @islet-pet/desktop tauri:build --debug --bundles app --ci --no-sign`。
+打包脚本仅支持 Apple 芯片 Mac。它对内置 Hook 和应用进行 ad-hoc 签名，再生成安装包和绑定版本的更新签名。验证脚本只读挂载 DMG、展开 PKG，并在临时目录内执行更新验签和替换。签名密钥须与应用中配置的公钥匹配。
+
+每个发布标签都附带独立的 `latest.json`。GitHub Actions 的「macOS ARM64 发布」工作流以版本标签手动触发，要求配置 `TAURI_SIGNING_PRIVATE_KEY` 和对应的 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`。发布预览版时请选中预览选项。

@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Islet Pet",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "identifier": "dev.isletpet.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -75,6 +75,7 @@
   },
   "bundle": {
     "active": true,
+    "createUpdaterArtifacts": false,
     "targets": "all",
     "category": "Productivity",
     "resources": {
@@ -89,5 +90,14 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ]
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IENFMUFBRjQ2MUVFMUMzOTIKUldTU3crRWVScThhem9xRTlMWXptdDM1WDNDbkxYaXZyRE9TVlQ1M2ZZc3RhYnZaeHlUQmJjYXoK",
+      "requireSignedVersion": true,
+      "endpoints": [
+        "https://github.com/DPCau/islet-pet/releases/latest/download/latest.json"
+      ]
+    }
   }
 }

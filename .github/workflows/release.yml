@@ -1,0 +1,74 @@
+name: macOS ARM64 发布
+
+on:
+  workflow_dispatch:
+    inputs:
+      preview:
+        description: 作为预览版发布
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: 核对标签和应用版本
+        run: |
+          test "$(uname -m)" = arm64
+          test "$GITHUB_REF_NAME" = "v$(node -p 'require("./apps/desktop/src-tauri/tauri.conf.json").version')"
+          test -s "docs/releases/$GITHUB_REF_NAME.md"
+
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: 安装 Rust 工具链
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt
+          rustup default stable
+
+      - name: 安装前端依赖
+        run: pnpm install --frozen-lockfile
+
+      - name: 生成 macOS ARM64 安装和 updater 资产
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          test -n "$TAURI_SIGNING_PRIVATE_KEY" || { echo '未配置更新签名密钥'; exit 1; }
+          node scripts/package-macos.mjs
+
+      - name: 生成 updater 清单
+        run: pnpm release:manifest
+
+      - name: 校验安装路径、镜像、版本签名与隔离升级
+        run: bash scripts/verify-macos-release.sh
+
+      - name: 发布 GitHub Release
+        env:
+          PREVIEW: ${{ inputs.preview }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          channel=--latest
+          if [[ "$PREVIEW" == true ]]; then channel=--prerelease; fi
+          gh release create "$GITHUB_REF_NAME" --verify-tag "$channel" \
+            "release/Islet-Pet-${VERSION}-macOS-arm64.pkg" \
+            "release/Islet-Pet-${VERSION}-macOS-arm64.pkg.sha256" \
+            "release/Islet-Pet-${VERSION}-macOS-arm64.dmg" \
+            "release/Islet-Pet-${VERSION}-macOS-arm64.dmg.sha256" \
+            "release/Islet-Pet_${VERSION}_aarch64.app.tar.gz" \
+            "release/Islet-Pet_${VERSION}_aarch64.app.tar.gz.sig" \
+            release/latest.json \
+            --title "Islet Pet ${GITHUB_REF_NAME}" --notes-file "docs/releases/$GITHUB_REF_NAME.md"

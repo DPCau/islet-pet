@@ -83,6 +83,16 @@ impl DeviceManager {
         self.link = None;
     }
 
+    /// Returns whether the device transport still has an interaction offer in flight.
+    pub fn has_pending_work(&self) -> bool {
+        self.link.as_ref().is_some_and(|link| {
+            link.pending_offer.is_some()
+                || link
+                    .sent_snapshot
+                    .is_some_and(|(revision, _)| link.acked_revision != Some(revision))
+        })
+    }
+
     /// Runs bounded transport work and consumes at most one local interaction answer.
     /// Callers decide how to use that answer. This layer has no host answer route.
     pub fn poll(&mut self, now: Instant) -> io::Result<Option<Answer>> {

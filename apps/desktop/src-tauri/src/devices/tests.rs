@@ -47,6 +47,7 @@ fn snapshot_retries_until_matching_ack_and_restarts_on_reconnect() {
     manager.observe_state(1, IDLE);
     let (mut peer, first) = connect(&mut manager, now);
     assert_eq!(first.message, Message::StateSnapshot(IDLE));
+    assert!(manager.has_pending_work());
     send(
         &mut peer,
         Packet::new(first.epoch, first.revision + 1, Message::StateAck),
@@ -57,6 +58,7 @@ fn snapshot_retries_until_matching_ack_and_restarts_on_reconnect() {
     assert_eq!(receive(&mut peer), Some(first.clone()));
     ack(&mut peer, &first);
     manager.poll(now + ACK_RETRY * 2).unwrap();
+    assert!(!manager.has_pending_work());
     assert_eq!(receive(&mut peer), None);
 
     drop(peer);

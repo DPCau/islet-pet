@@ -7,6 +7,7 @@ mod ingress;
 #[cfg(any(target_os = "macos", test))]
 mod island_animation;
 mod island_status;
+mod macos_security;
 #[cfg(target_os = "macos")]
 mod macos_windows;
 mod pets;
@@ -445,6 +446,14 @@ fn save_settings(
     state: State<'_, Arc<AppState>>,
     patch: SettingsPatch,
 ) -> Result<SettingsView, String> {
+    let _active = state
+        .updates
+        .activity
+        .try_read()
+        .map_err(|_| "正在安装更新，请稍后再试。")?;
+    let update_preferences = patch.update_proxy.is_some()
+        || patch.update_channel.is_some()
+        || patch.auto_update_check.is_some();
     let revoke_rpc = patch.codex_app_server_interactions == Some(false);
     let changes_appearance = patch.appearance.is_some();
     let changes_app_chrome = patch.dock_visible.is_some() || patch.menu_bar_icon.is_some();
@@ -455,6 +464,9 @@ fn save_settings(
         .settings
         .patch(patch)
         .map_err(|error| error.to_string())?;
+    if update_preferences {
+        state.updates.preferences_changed();
+    }
     if changes_appearance {
         apply_appearance(&app, saved.settings.appearance);
     }
@@ -540,6 +552,11 @@ fn save_island_display(
     }
     #[cfg(target_os = "macos")]
     let preview = reset_geometry || display.changes_geometry();
+    let _activity = state
+        .updates
+        .activity
+        .try_read()
+        .map_err(|_| "正在安装更新。")?;
     let saved = state
         .settings
         .save_display(id.clone(), display, reset_geometry)
@@ -669,6 +686,11 @@ fn save_pet_position(
     x: f64,
     y: f64,
 ) -> Result<(), String> {
+    let _activity = state
+        .updates
+        .activity
+        .try_read()
+        .map_err(|_| "正在安装更新。")?;
     let saved = state
         .settings
         .save_pet_position(x, y)
@@ -720,6 +742,11 @@ async fn set_host_enabled(
     enabled: bool,
     interactive: Option<bool>,
 ) -> Result<hosts::HostView, String> {
+    let _activity = state
+        .updates
+        .activity
+        .try_read()
+        .map_err(|_| "正在安装更新。")?;
     let state = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         hosts::set_enabled(&state, &host_id, enabled, interactive.unwrap_or(false))
@@ -735,6 +762,11 @@ fn get_hook_command() -> Result<String, String> {
 
 #[tauri::command]
 fn emit_demo(state: State<'_, Arc<AppState>>, kind: String) -> Result<(), String> {
+    let _activity = state
+        .updates
+        .activity
+        .try_read()
+        .map_err(|_| "正在安装更新。")?;
     run_demo(&state, &kind)
 }
 
@@ -794,6 +826,7 @@ fn spawn_ticker(app: AppHandle, state: Arc<AppState>) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .on_window_event(|window, event| {
             #[cfg(target_os = "macos")]
             if let ("island", tauri::WindowEvent::CloseRequested { api, .. }) =
@@ -831,6 +864,7 @@ pub fn run() {
 
             let state = Arc::new(AppState {
                 core: Mutex::new(CoreState::new()),
+                updates: Default::default(),
                 window_snapshots: state::WindowSnapshots::default(),
                 devices: Mutex::new(devices::DeviceManager::default()),
                 device_discovery: devices::DeviceDiscovery::default(),
@@ -877,7 +911,8 @@ pub fn run() {
                 }
             });
             spawn_companion_reconnect(state.clone());
-            spawn_ticker(app_handle, state);
+            spawn_ticker(app_handle.clone(), state.clone());
+            tauri::async_runtime::spawn(updates::schedule(app_handle, state));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -901,7 +936,14 @@ pub fn run() {
             answer_interaction,
             get_settings,
             updates::check_for_updates,
+            updates::install_update,
+            updates::cancel_update,
+            updates::available_update,
+            macos_security::open_security_settings,
+            updates::open_pkg_download,
             updates::open_releases,
+            macos_security::get_gatekeeper_status,
+            macos_security::set_gatekeeper_allow_all,
             save_settings,
             get_island_displays,
             get_island_presentation,

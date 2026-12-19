@@ -221,6 +221,8 @@ export interface IslandPresentation {
 
 export type Appearance = "auto" | "light" | "dark";
 
+export type UpdateChannel = "stable" | "preview";
+
 export type UpdateProxy =
   | { mode: "system" }
   | { mode: "direct" }
@@ -230,11 +232,34 @@ export interface UpdateInfo {
   version: string;
   preview: boolean;
   available: boolean;
+  id: string;
+  channel: UpdateChannel;
+  hasPkg: boolean;
+  installable: boolean;
+  reason?: string | null;
+  notes?: string | null;
+}
+
+export interface UpdateProgress {
+  id: string;
+  phase: "checking" | "waiting" | "downloading" | "verifying" | "installing" | "finished";
+  downloaded: number;
+  total: number | null;
+  message?: string | null;
+}
+
+export interface GatekeeperStatus {
+  supported: boolean;
+  enabled: boolean | null;
+  message: string;
 }
 
 export interface Settings {
   appearance: Appearance;
   updateProxy: UpdateProxy;
+  updateChannel: UpdateChannel;
+  autoUpdateCheck: boolean;
+  lastUpdateCheckMs: number | null;
   dockVisible: boolean;
   menuBarIcon: boolean;
   islandEnabled: boolean;
@@ -258,7 +283,7 @@ export interface Settings {
   codexAppServerInteractions: boolean;
 }
 
-export type SettingsPatch = Partial<Omit<Settings, "petX" | "petY" | "islandDisplays">>;
+export type SettingsPatch = Partial<Omit<Settings, "petX" | "petY" | "islandDisplays" | "lastUpdateCheckMs">>;
 
 export interface SettingsView extends Settings {
   revision: number;

@@ -23,6 +23,7 @@ pub struct AppState {
     pub device_discovery: DeviceDiscovery,
     pub device_link: DeviceLink,
     pub(crate) device_trust: crate::devices::secure::TrustState,
+    pub updates: crate::updates::UpdateService,
     pub settings: SettingsStore,
     pub runtime: RuntimeInfo,
     pub app: Option<tauri::AppHandle>,
@@ -110,6 +111,9 @@ impl AppState {
     }
 
     pub fn sync_device(&self, capture: &WindowSnapshot) {
+        let Ok(_active) = self.updates.activity.try_read() else {
+            return;
+        };
         let failure = {
             let mut devices = self.devices.lock().unwrap();
             devices.observe(capture.capture_sequence, &capture.snapshot);

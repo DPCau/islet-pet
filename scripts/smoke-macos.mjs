@@ -199,7 +199,7 @@ async function smoke() {
     reserved.listen(0, "127.0.0.1");
     await listening;
     const ingressPort = reserved.address().port;
-    await writeFile(join(data, "settings.json"), JSON.stringify({ ingressPort, islandEnabled: false, petEnabled: false, codexAppServerInteractions: true }), { mode: 0o600 });
+    await writeFile(join(data, "settings.json"), JSON.stringify({ ingressPort, autoUpdateCheck: false, dockVisible: false, menuBarIcon: false, islandEnabled: false, petEnabled: false, codexAppServerInteractions: true }), { mode: 0o600 });
 
     child = spawn(app, [], {
       env,

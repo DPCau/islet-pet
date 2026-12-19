@@ -1,12 +1,13 @@
 {
   "name": "islet-pet-workspace",
   "private": true,
-  "version": "0.2.0",
+  "version": "0.2.1",
   "packageManager": "pnpm@10.18.0",
   "scripts": {
     "dev": "pnpm --filter @islet-pet/desktop dev",
     "build": "pnpm --filter @islet-pet/desktop build",
     "tauri": "pnpm --filter @islet-pet/desktop tauri",
-    "package:macos": "node scripts/package-macos.mjs"
+    "package:macos": "node scripts/package-macos.mjs",
+    "release:manifest": "node scripts/generate-updater-manifest.mjs"
   }
 }

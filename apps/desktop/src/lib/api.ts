@@ -15,7 +15,9 @@ import type {
   RuntimeInfo,
   SettingsPatch,
   SettingsView,
+  GatekeeperStatus,
   UpdateInfo,
+  UpdateProgress,
   WindowSnapshot,
 } from "./types";
 
@@ -28,6 +30,13 @@ export const nativeMacWindows = () => isTauri() && navigator.platform.startsWith
 export const api = {
   runtime: () => invoke<RuntimeInfo>("get_runtime_info"),
   checkForUpdates: () => invoke<UpdateInfo>("check_for_updates"),
+  availableUpdate: () => invoke<UpdateInfo | null>("available_update"),
+  installUpdate: (id: string) => invoke<void>("install_update", { id }),
+  cancelUpdate: (id: string) => invoke<void>("cancel_update", { id }),
+  openPkgDownload: (id: string) => invoke<void>("open_pkg_download", { id }),
+  openSecuritySettings: () => invoke<void>("open_security_settings"),
+  gatekeeperStatus: () => invoke<GatekeeperStatus>("get_gatekeeper_status"),
+  setGatekeeperAllowAll: (allow: boolean) => invoke<GatekeeperStatus>("set_gatekeeper_allow_all", { allow, confirmed: true }),
   openReleases: (tag: string | null = null) => invoke<void>("open_releases", { tag }),
   snapshot: () => invoke<WindowSnapshot>("get_snapshot"),
   markRead: () => invoke<void>("mark_read"),
@@ -95,6 +104,15 @@ export function onSettings(
   handler: (settings: SettingsView) => void,
 ): Promise<UnlistenFn> {
   return listen<SettingsView>("islet://settings", (event) => handler(event.payload));
+}
+
+
+export function onUpdateAvailable(handler: (info: UpdateInfo) => void): Promise<UnlistenFn> {
+  return listen<UpdateInfo>("islet://update-available", (event) => handler(event.payload));
+}
+
+export function onUpdateProgress(handler: (progress: UpdateProgress) => void): Promise<UnlistenFn> {
+  return listen<UpdateProgress>("islet://update-progress", (event) => handler(event.payload));
 }
 
 export function onIslandPresentation(handler: (presentation: IslandPresentation) => void) {

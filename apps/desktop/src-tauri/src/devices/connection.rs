@@ -151,6 +151,11 @@ impl DeviceLink {
         target: SelectedTarget,
         pin: Option<[u8; 32]>,
     ) -> Result<DeviceLinkView, String> {
+        let _activity = state
+            .updates
+            .activity
+            .try_read()
+            .map_err(|_| "正在安装更新")?;
         let _lifecycle = self.inner.lifecycle.lock().await;
         if let Some(pin) = pin {
             if !state.device_trust.binding().is_some_and(|entry| {

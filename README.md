@@ -2,9 +2,9 @@
 
 在 Mac 顶部看 AI 任务进度。需要你选方案或确认权限时，展开灵动岛就能处理。桌宠会跟着会话状态变化，也可以单独使用。
 
-**[下载 macOS ARM64 安装包](https://github.com/DPCau/islet-pet/releases/download/v0.2.0/Islet-Pet-0.2.0-macOS-arm64.dmg)**　·　[v0.2.0 预览版](https://github.com/DPCau/islet-pet/releases/tag/v0.2.0)　·　[SHA-256 校验文件](https://github.com/DPCau/islet-pet/releases/download/v0.2.0/Islet-Pet-0.2.0-macOS-arm64.dmg.sha256)
+**[下载 macOS ARM64 PKG 安装包](https://github.com/DPCau/islet-pet/releases/download/v0.2.1/Islet-Pet-0.2.1-macOS-arm64.pkg)**　·　[DMG 备用安装包](https://github.com/DPCau/islet-pet/releases/download/v0.2.1/Islet-Pet-0.2.1-macOS-arm64.dmg)　·　[SHA-256 校验文件](https://github.com/DPCau/islet-pet/releases/download/v0.2.1/Islet-Pet-0.2.1-macOS-arm64.pkg.sha256)
 
-仅适用于 Apple 芯片 Mac。安装包使用 ad-hoc 签名，未经 Apple 公证。请先[核对下载文件](#安装和首次使用)。
+仅适用于 Apple 芯片 Mac。应用使用 ad-hoc 签名，PKG 没有 Apple 安装器签名，两者均未公证。请先[核对下载文件](#安装和首次使用)。
 
 <p align="center">
   <img src="docs/assets/island-collapsed.png" alt="收起的灵动岛显示两个来源的待办" width="180">
@@ -18,9 +18,12 @@
 
 ## 安装和首次使用
 
-1. 将 DMG 和校验文件下载到同一目录，在该目录执行 `shasum -a 256 -c Islet-Pet-0.2.0-macOS-arm64.dmg.sha256`，确认输出为 `OK`。
-2. 打开 DMG，将 **Islet Pet** 拖入「应用程序」，从那里启动。若 macOS 阻止启动，请先核实来源，确认信任后在「系统设置 → 隐私与安全性」选择「仍要打开」。
-3. 双击桌宠打开设置。到「通用 → 演示」依次点「开始一个任务」「推进到 64%」「向你提问」，无需安装 AI 工具。
+**从 v0.2.0 或更早版本升级**时，请先退出旧版，手动安装一次 v0.2.1。旧版没有更新公钥，后续版本才能在应用内安装。
+
+1. 将 PKG 和校验文件下载到同一目录，在该目录执行 `shasum -a 256 -c Islet-Pet-0.2.1-macOS-arm64.pkg.sha256`，确认输出为 `OK`。
+2. 双击 PKG，按系统安装器提示完成安装，应用会直接放入「应用程序」，无需拖动 DMG。DMG 仍可作为备用恢复渠道。
+3. 若系统拦截，核对文件来源后，在「系统设置 → 隐私与安全性」为刚才打开的文件选择「仍要打开」，按系统提示认证。建议保留整机保护。
+4. 双击桌宠打开设置。到「通用 → 演示」依次点「开始一个任务」「推进到 64%」「向你提问」，无需安装 AI 工具。
 
 | 看进度 | 等你回答 |
 | :---: | :---: |
@@ -39,15 +42,17 @@
 
 ## 检查更新和代理
 
-打开「设置 → 关于」，点**检查更新**查询 GitHub 上的正式版和预览版。有新版本时，点「前往下载」打开对应发布页。当前更新流程不会后台检查、自动下载、校验或替换正在使用的版本。下载后请按发布页说明手动核对 SHA-256，并将新应用拖入「应用程序」完成更新。
+打开「设置 → 关于与更新」，应用默认在启动后检查一次，之后每 24 小时检查一次。发现新版本只会提示，不会绕过确认自动安装。点「下载并安装」会验证 updater 签名、显示进度并在安装完成后重启。也可以点「下载 PKG」走系统安装器，或使用「立即检查」手动触发。关闭自动检查后，手动检查仍可用。
+
+默认只接收稳定版。预览版频道会同时检查两个频道，选择其中较新的版本。等待宿主回写、设备传输或下载期间可以取消更新。应用内更新会核对包的来源、内容和版本，macOS 仍可能要求单独确认。
 
 | 更新代理 | 使用方式 |
 | --- | --- |
 | 跟随系统（默认） | 使用系统的 HTTPS 代理设置和可用的代理环境变量。使用 PAC 脚本或仅配置系统 SOCKS 时，建议改用手动代理。 |
 | 手动代理 | 填写 `127.0.0.1:7897`、`http://127.0.0.1:7897` 或 `socks5h://127.0.0.1:7897` 等地址，端口以本机配置为准。支持 HTTP、HTTPS、SOCKS5 和 SOCKS5H，不接受账号密码。点「保存」或「保存并检查更新」。 |
-| 关闭代理（直连） | 后续版本查询绕过应用层代理，直到切换连接方式。 |
+| 关闭代理（直连） | 版本查询和应用内下载绕过应用层代理，直到切换连接方式。 |
 
-设置只影响版本查询。浏览器下载、AI 宿主、本机接口和蓝牙连接各自沿用原有设置。
+代理设置适用于版本查询、清单和应用内更新包下载。「下载 PKG」和「发布记录」使用默认浏览器，遵循浏览器的网络设置。AI 宿主、本机接口和蓝牙连接各自沿用原有设置。
 
 ![关于页中的手动代理和版本查询结果](docs/assets/settings-updates.png)
 
@@ -78,7 +83,7 @@
 
 ## 本机数据与开发
 
-无需账号，无遥测。设置和桌宠包保存在 `~/.islet-pet/`。安装或移除 Hook 前会备份已有配置，只修改本应用的标记条目。本机 HTTP 入口仅监听 `127.0.0.1`，写操作需要运行时令牌。手动检查版本时只读取公开发布信息，不提交会话、回答或令牌。
+无需账号，无遥测。设置和桌宠包保存在 `~/.islet-pet/`。安装或移除 Hook 前会备份已有配置，只修改本应用的标记条目。本机 HTTP 入口仅监听 `127.0.0.1`，写操作需要运行时令牌。自动和手动检查版本时只读取公开发布信息，不提交会话、回答或令牌。
 
 源码使用 Tauri 2、Rust stable、React、Node.js 22 和 pnpm 10。在 macOS 上安装 Xcode Command Line Tools 后，可在仓库根目录执行以下命令。
 
@@ -91,4 +96,4 @@ node --test integrations/deepseek-harness/tests/*.test.mjs
 pnpm package:macos
 ```
 
-[从源码运行与隔离验证](docs/desktop-guide.md#从源码运行) · [架构与事件协议](docs/architecture.md) · [发布说明](docs/releases/v0.2.0.md) · [MIT 许可证](LICENSE)
+[从源码运行与隔离验证](docs/desktop-guide.md#从源码运行) · [架构与事件协议](docs/architecture.md) · [发布说明](docs/releases/v0.2.1.md) · [MIT 许可证](LICENSE)

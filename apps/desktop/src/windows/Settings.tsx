@@ -260,6 +260,8 @@ export function Settings() {
   const dark = useSyncExternalStore(watchAppearance, () => systemDark.matches);
   const appearance = settings.appearance ?? "auto";
   const theme = appearance === "auto" ? (dark ? "dark" : "light") : appearance;
+  const [updateAvailable, setUpdateAvailable] = useState(false);
+  const [installing, setInstalling] = useState(false);
   const [tab, setTab] = useState<Tab>("general");
   const [runtime, setRuntime] = useState<RuntimeInfo | null>(null);
   const [hosts, setHosts] = useState<HostDescriptor[]>([]);
@@ -399,10 +401,12 @@ export function Settings() {
               type="button"
               className={`nav-item ${tab === item.id ? "active" : ""}`}
               aria-current={tab === item.id ? "page" : undefined}
+              disabled={installing && item.id !== "about"}
               onClick={() => setTab(item.id)}
             >
               {item.icon}
               {item.label}
+              {item.id === "about" && updateAvailable && <span className="update-badge">新版</span>}
             </button>
           ))}
         </nav>
@@ -914,7 +918,7 @@ export function Settings() {
         {tab === "devices" && <DeviceSettings />}
 
         <div hidden={tab !== "about"}>
-          {ready && <UpdateSettings version={runtime?.version} proxy={settings.updateProxy ?? { mode: "system" }} save={save} />}
+          {ready && <UpdateSettings active={tab === "about"} onAvailability={setUpdateAvailable} onInstalling={setInstalling} version={runtime?.version} proxy={settings.updateProxy ?? { mode: "system" }} channel={settings.updateChannel ?? "stable"} autoCheck={settings.autoUpdateCheck ?? true} save={save} />}
           <div className="section">
             <div className="section-label">本机信息</div>
             <div className="panel">

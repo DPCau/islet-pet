@@ -122,6 +122,10 @@ impl StatusQuery {
         true
     }
 
+    pub fn pending(&self) -> bool {
+        self.pending.is_some()
+    }
+
     pub async fn poll(&mut self) -> Option<Vec<u8>> {
         let mut reply = self.pending?.to_vec();
         if let Some(job) = &self.job {

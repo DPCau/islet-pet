@@ -7,6 +7,9 @@ import type { Settings, SettingsPatch } from "./types";
 const DEFAULT: Settings = {
   appearance: "auto",
   updateProxy: { mode: "system" },
+  updateChannel: "stable",
+  autoUpdateCheck: true,
+  lastUpdateCheckMs: null,
   dockVisible: true,
   menuBarIcon: false,
   islandEnabled: true,

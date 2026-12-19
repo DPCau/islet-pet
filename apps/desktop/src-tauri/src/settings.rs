@@ -33,6 +33,14 @@ pub enum IslandMotion {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub enum UpdateChannel {
+    #[default]
+    Stable,
+    Preview,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum Appearance {
     #[default]
     Auto,
@@ -69,6 +77,9 @@ pub fn host_home() -> PathBuf {
 pub struct Settings {
     pub appearance: Appearance,
     pub update_proxy: UpdateProxy,
+    pub update_channel: UpdateChannel,
+    pub auto_update_check: bool,
+    pub last_update_check_ms: Option<i64>,
     pub dock_visible: bool,
     pub menu_bar_icon: bool,
     pub island_enabled: bool,
@@ -97,6 +108,9 @@ impl Default for Settings {
         Self {
             appearance: Appearance::Auto,
             update_proxy: UpdateProxy::default(),
+            update_channel: UpdateChannel::Stable,
+            auto_update_check: true,
+            last_update_check_ms: None,
             dock_visible: true,
             menu_bar_icon: false,
             island_enabled: true,
@@ -162,6 +176,8 @@ impl Settings {
 pub struct SettingsPatch {
     pub appearance: Option<Appearance>,
     pub update_proxy: Option<UpdateProxy>,
+    pub update_channel: Option<UpdateChannel>,
+    pub auto_update_check: Option<bool>,
     pub dock_visible: Option<bool>,
     pub menu_bar_icon: Option<bool>,
     pub island_enabled: Option<bool>,
@@ -194,6 +210,8 @@ impl SettingsPatch {
         update_fields!(
             appearance,
             update_proxy,
+            update_channel,
+            auto_update_check,
             dock_visible,
             menu_bar_icon,
             island_enabled,
@@ -266,6 +284,10 @@ impl SettingsStore {
                 .map_err(|message| io::Error::new(io::ErrorKind::InvalidInput, message))?;
         }
         self.update(|current| patch.apply(current))
+    }
+
+    pub fn record_update_check(&self, now: i64) -> io::Result<SettingsView> {
+        self.update(|current| current.last_update_check_ms = Some(now))
     }
 
     pub fn save_display(
@@ -355,6 +377,49 @@ mod tests {
             json!({"updateProxy":{"mode":"manual","address":"http://name:secret@localhost:8888"}});
         assert!(store.patch(serde_json::from_value(bad).unwrap()).is_err());
         assert_eq!(fs::read(&path).unwrap(), before);
+    }
+
+    #[test]
+    fn update_preferences_default_and_persist_without_touching_legacy_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("settings.json"),
+            json!({"petEnabled": false}).to_string(),
+        )
+        .unwrap();
+        let store = SettingsStore::load(dir.path());
+        assert_eq!(
+            store.get().settings.update_channel,
+            crate::settings::UpdateChannel::Stable
+        );
+        assert!(store.get().settings.auto_update_check);
+        assert_eq!(store.get().settings.last_update_check_ms, None);
+        let saved = store
+            .patch(
+                serde_json::from_value(json!({
+                    "updateChannel": "preview",
+                    "autoUpdateCheck": false
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        assert_eq!(
+            saved.settings.update_channel,
+            crate::settings::UpdateChannel::Preview
+        );
+        assert!(!saved.settings.auto_update_check);
+        assert!(
+            serde_json::from_value::<SettingsPatch>(json!({"lastUpdateCheckMs":1234})).is_err()
+        );
+        store.record_update_check(1234).unwrap();
+        assert_eq!(
+            SettingsStore::load(dir.path())
+                .get()
+                .settings
+                .last_update_check_ms,
+            Some(1234)
+        );
+        assert!(!saved.settings.pet_enabled);
     }
 
     #[test]

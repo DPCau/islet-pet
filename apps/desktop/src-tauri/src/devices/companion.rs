@@ -239,6 +239,7 @@ pub(super) async fn run(
     let mut status = super::host_status::StatusQuery::default();
     let mut task_session = super::tasks::Tasks::default();
     let mut render_job: Option<tokio::task::JoinHandle<Option<Pet>>> = None;
+    let mut activity = Some(state.updates.activity.read().await);
     let mut tick = tokio::time::interval(Duration::from_millis(100));
     loop {
         for bytes in check(channel.outgoing())?.chunks(value_bytes - 1) {
@@ -252,10 +253,15 @@ pub(super) async fn run(
                 }
             }
         }
+        // Hold the shared guard across a complete request and all its BLE writes.
+        if ready && pet.is_none() && render_job.is_none() && !status.pending() {
+            activity.take();
+        }
         tokio::select! {
             biased;
             _ = wait_cancelled(cancel) => return Ok(()),
             notification = notifications.next() => {
+                if activity.is_none() { activity = Some(state.updates.activity.read().await); }
                 let n = notification.ok_or_else(|| FAILURE.to_owned())?;
                 if n.uuid != indication { continue; }
                 if n.value.first() != Some(&TLS_FRAME) || n.value.len() > value_bytes { return Err(FAILURE.into()); }
@@ -320,6 +326,7 @@ pub(super) async fn run(
                 }
             }
             _ = tick.tick() => {
+                if activity.is_none() { activity = Some(state.updates.activity.read().await); }
                 if !peripheral.is_connected().await.unwrap_or(false) { return Err(FAILURE.into()); }
                 if !ready {
                     if started.elapsed() > Duration::from_secs(185) { return Err("等待设备确认超时".into()); }
