@@ -12,6 +12,7 @@ import type {
   HostDescriptor,
   IslandDisplay,
   IslandDisplaySettings,
+  IslandDismissMode,
   IslandMotion,
   Settings as Preferences,
   PetImage,
@@ -444,6 +445,17 @@ export function Settings() {
                   </div>
                   <Toggle checked={settings.islandIdleHidden ?? false} label="空闲时隐藏灵动岛"
                     onChange={(value) => void update({ islandIdleHidden: value })} />
+                </div>}
+                {native && <div className="row island-display-settings">
+                  <div className="row-main">
+                    <label className="row-title" htmlFor="island-dismiss-mode">详情收起方式</label>
+                    <div className="row-desc">固定展开后生效；悬停预览时移开鼠标仍会自动收起。</div>
+                  </div>
+                  <select id="island-dismiss-mode" value={settings.islandDismissMode} disabled={!ready}
+                    onChange={(event) => void update({ islandDismissMode: event.target.value as IslandDismissMode })}>
+                    <option value="outsideClick">点击其他区域</option>
+                    <option value="button">点击收起按钮</option>
+                  </select>
                 </div>}
                 <div className="row">
                   <div className="row-main">

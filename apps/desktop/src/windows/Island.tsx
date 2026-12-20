@@ -87,6 +87,7 @@ function progressText(session: Session): string | null {
 const INITIAL_PRESENTATION: IslandPresentation = {
   revision: 0,
   motion: "off",
+  open: false,
   attached: false,
   headerHeight: 0,
   cameraLeft: 0,
@@ -157,6 +158,9 @@ function CollapsedIsland({ status, hidden, onExpand }: {
 export function Island() {
   const { snapshot, error } = useSnapshot();
   const native = nativeMacWindows();
+  const { settings } = useSettings();
+  // Other platforms retain their existing inline expand/collapse controls.
+  const showCollapseButton = !native || settings.islandDismissMode === "button";
   const [expanded, setExpanded] = useState(native);
   const [presentation, setPresentation] = useState(INITIAL_PRESENTATION);
   const menuHeader = native && presentation.headerHeight > 0;
@@ -181,6 +185,9 @@ export function Island() {
   };
   const [busy, setBusy] = useState<string | null>(null);
   const [handoff, setHandoff] = useState<BoardHandoff | null>(null);
+  useEffect(() => {
+    if (native && !presentation.open) setHandoff(null);
+  }, [native, presentation.open]);
   const [interactionDrafts, setInteractionDrafts] = useState<Record<string, SavedInteractionDraft>>({});
   const [legacyDrafts, setLegacyDrafts] = useState<Record<string, typeof EMPTY_LEGACY_DRAFT>>({});
   useEffect(() => {
@@ -372,9 +379,6 @@ export function Island() {
                 {focusedHost ? HOST_LABEL[focusedHost] : collapseText}
               </span>
               <span aria-hidden="true" />
-              <button type="button" className="icon-btn" onClick={collapse} aria-label="收起">
-                <ChevronUp />
-              </button>
             </div>
           )}
           <div className="island-header">
@@ -398,7 +402,7 @@ export function Island() {
                 )}
               </div>
             </div>
-            {!menuHeader && <button type="button" className="icon-btn" onClick={collapse} aria-label="收起">
+            {!native && <button type="button" className="icon-btn" onClick={collapse} aria-label="收起">
               <ChevronUp />
             </button>}
           </div>
@@ -628,13 +632,13 @@ export function Island() {
               </button>
             )}
             <span className="footer-spacer" />
-            <button
+            {showCollapseButton && <button
               type="button"
               className="ghost-btn primary"
               onClick={collapse}
             >
               收起
-            </button>
+            </button>}
           </div>
         </div>
         {toast && <div className="toast error">{toast}</div>}

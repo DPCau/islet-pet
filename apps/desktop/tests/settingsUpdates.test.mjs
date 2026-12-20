@@ -56,3 +56,20 @@ test("a failed write rolls back just its optimistic patch and does not stop late
   await saved;
   assert.deepEqual(visible, { petEnabled: true, petScale: 1.4 });
 });
+
+test("dismissal updates propagate without changing per-screen expansion or Dock preferences", async () => {
+  const initial = {
+    islandDismissMode: "outsideClick",
+    islandDisplays: { display: { expandMode: "click" } },
+    dockVisible: false,
+    menuBarIcon: true,
+  };
+  let visible;
+  const updates = createSettingsUpdates(initial, async (patch) => ({
+    ...initial, ...patch, revision: 2,
+  }), (next) => { visible = next; });
+  await updates.save({ islandDismissMode: "button" });
+  assert.deepEqual(visible, { ...initial, islandDismissMode: "button" });
+  updates.receive({ ...initial, revision: 1 });
+  assert.equal(visible.islandDismissMode, "button");
+});

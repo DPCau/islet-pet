@@ -442,14 +442,56 @@ fn apply_appearance(app: &AppHandle, appearance: settings::Appearance) {
     }
 }
 
-fn apply_app_chrome(app: &AppHandle, settings: &Settings) {
-    #[cfg(target_os = "macos")]
-    {
-        let _ = app.set_dock_visibility(settings.dock_visible);
-    }
+fn apply_menu_bar(app: &AppHandle, visible: bool) {
     #[cfg(desktop)]
     if let Some(tray) = app.tray_by_id("main") {
-        let _ = tray.set_visible(settings.menu_bar_icon);
+        let _ = tray.set_visible(visible);
+    }
+}
+
+// Tao's set_dock_visibility drops hide requests made within a second of show.
+// Use the native activation policy instead; read the current preference when
+// applying it so a delayed retry can never undo a newer toggle.
+#[cfg(target_os = "macos")]
+fn apply_dock_policy(app: &AppHandle, retries: u8) {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
+    let mtm = MainThreadMarker::new().expect("Dock policy on main thread");
+    let native = NSApplication::sharedApplication(mtm);
+    let desired = if app
+        .state::<Arc<AppState>>()
+        .settings
+        .get()
+        .settings
+        .dock_visible
+    {
+        NSApplicationActivationPolicy::Regular
+    } else {
+        NSApplicationActivationPolicy::Accessory
+    };
+    if native.activationPolicy() != desired {
+        // A policy change can deactivate the app or move its key window
+        // behind other applications. Preserve the window the user is using,
+        // but never activate a background app on startup or a delayed retry.
+        let key = native.isActive().then(|| native.keyWindow()).flatten();
+        native.setActivationPolicy(desired);
+        if let Some(window) = key.filter(|window| window.isVisible()) {
+            #[allow(deprecated)]
+            native.activateIgnoringOtherApps(true);
+            window.makeKeyAndOrderFront(None);
+        }
+    }
+    if native.activationPolicy() != desired {
+        if retries == 0 {
+            eprintln!("[islet-pet] could not apply Dock activation policy");
+            return;
+        }
+        let owner = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            let app = owner.clone();
+            let _ = owner.run_on_main_thread(move || apply_dock_policy(&app, retries - 1));
+        });
     }
 }
 
@@ -469,7 +511,9 @@ fn save_settings(
         || patch.auto_update_check.is_some();
     let revoke_rpc = patch.codex_app_server_interactions == Some(false);
     let changes_appearance = patch.appearance.is_some();
-    let changes_app_chrome = patch.dock_visible.is_some() || patch.menu_bar_icon.is_some();
+    #[cfg(target_os = "macos")]
+    let changes_dock = patch.dock_visible.is_some();
+    let changes_menu_bar = patch.menu_bar_icon.is_some();
     let changes_visibility = patch.island_enabled.is_some() || patch.pet_enabled.is_some();
     #[cfg(not(target_os = "macos"))]
     let changes_offset = patch.island_top_offset.is_some();
@@ -483,8 +527,12 @@ fn save_settings(
     if changes_appearance {
         apply_appearance(&app, saved.settings.appearance);
     }
-    if changes_app_chrome {
-        apply_app_chrome(&app, &saved.settings);
+    #[cfg(target_os = "macos")]
+    if changes_dock {
+        apply_dock_policy(&app, 3);
+    }
+    if changes_menu_bar {
+        apply_menu_bar(&app, saved.settings.menu_bar_icon);
     }
     if revoke_rpc {
         state.revoke_source(
@@ -914,7 +962,9 @@ pub fn run() {
             }
             #[cfg(target_os = "macos")]
             macos_windows::setup(app.handle());
-            apply_app_chrome(app.handle(), &initial_settings);
+            apply_menu_bar(app.handle(), initial_settings.menu_bar_icon);
+            #[cfg(target_os = "macos")]
+            apply_dock_policy(app.handle(), 3);
             apply_visibility(app.handle(), &initial_settings);
 
             let app_handle = app.handle().clone();

@@ -90,6 +90,20 @@ pub mod geometry {
         pub fn contains(self, x: f64, y: f64) -> bool {
             self.x <= x && x < self.right() && self.y <= y && y < self.top()
         }
+        /// Test the actual island silhouette, not the final WebView rectangle.
+        pub fn contains_rounded(self, x: f64, y: f64, radius: f64, notch: bool) -> bool {
+            if !self.contains(x, y) {
+                return false;
+            }
+            let radius = radius.clamp(0., (self.w / 2.).min(self.h / 2.));
+            let dx = x - x.clamp(self.x + radius, self.right() - radius);
+            let dy = if notch {
+                (y - (self.y + radius)).min(0.)
+            } else {
+                y - y.clamp(self.y + radius, self.top() - radius)
+            };
+            dx * dx + dy * dy <= radius * radius
+        }
         pub fn distance(self, x: f64, y: f64) -> f64 {
             let dx = x - x.clamp(self.x, self.right());
             let dy = y - y.clamp(self.y, self.top());
@@ -102,6 +116,23 @@ pub mod geometry {
             rect.y = rect.y.clamp(self.y, self.top() - rect.h);
             rect
         }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn rounded_hit_test_uses_visible_bounds_and_notch_corners() {
+        let frame = Rect {
+            x: -1400.,
+            y: 800.,
+            w: 400.,
+            h: 200.,
+        };
+        assert!(frame.contains_rounded(-1200., 801., 24., false));
+        assert!(!frame.contains_rounded(-1399., 801., 24., false));
+        assert!(!frame.contains_rounded(-1399., 999., 24., false));
+        assert!(frame.contains_rounded(-1399., 999., 24., true));
+        assert!(!frame.contains_rounded(-1200., 799., 24., true));
+        assert!(!frame.contains_rounded(1200., 900., 24., true));
     }
 
     #[derive(Debug, Clone, PartialEq, Serialize)]

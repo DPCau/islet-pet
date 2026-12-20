@@ -33,6 +33,14 @@ pub enum IslandMotion {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub enum IslandDismissMode {
+    #[default]
+    OutsideClick,
+    Button,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum UpdateChannel {
     #[default]
     Stable,
@@ -92,6 +100,7 @@ pub struct Settings {
     pub sound_enabled: bool,
     pub island_top_offset: f64,
     pub island_idle_hidden: bool,
+    pub island_dismiss_mode: IslandDismissMode,
     pub island_motion: Option<IslandMotion>,
     pub island_follow_system_motion: bool,
     pub island_disable_motion_on_low_power: bool,
@@ -125,6 +134,7 @@ impl Default for Settings {
             sound_enabled: false,
             island_top_offset: 8.0,
             island_idle_hidden: false,
+            island_dismiss_mode: IslandDismissMode::default(),
             island_motion: None,
             island_follow_system_motion: true,
             island_disable_motion_on_low_power: true,
@@ -196,6 +206,7 @@ pub struct SettingsPatch {
     pub sound_enabled: Option<bool>,
     pub island_top_offset: Option<f64>,
     pub island_idle_hidden: Option<bool>,
+    pub island_dismiss_mode: Option<IslandDismissMode>,
     pub island_motion: Option<IslandMotion>,
     pub island_follow_system_motion: Option<bool>,
     pub island_disable_motion_on_low_power: Option<bool>,
@@ -232,6 +243,7 @@ impl SettingsPatch {
             sound_enabled,
             island_top_offset,
             island_idle_hidden,
+            island_dismiss_mode,
             island_follow_system_motion,
             island_disable_motion_on_low_power,
             island_show_agent_icons,
@@ -489,6 +501,43 @@ mod tests {
         assert!(!reloaded.dock_visible);
         assert!(reloaded.menu_bar_icon);
         assert!(!reloaded.pet_enabled);
+    }
+
+    #[test]
+    fn dismissal_mode_migrates_and_persists_independently_of_expand_mode() {
+        use crate::display::IslandExpandMode;
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("settings.json"),
+            json!({"islandDisplays": {"screen": {"expandMode": "click"}}, "dockVisible": false})
+                .to_string(),
+        )
+        .unwrap();
+        let store = SettingsStore::load(dir.path());
+        assert_eq!(
+            store.get().settings.island_dismiss_mode,
+            IslandDismissMode::OutsideClick
+        );
+        for (value, expected) in [
+            ("button", IslandDismissMode::Button),
+            ("outsideClick", IslandDismissMode::OutsideClick),
+        ] {
+            let saved = store
+                .patch(serde_json::from_value(json!({"islandDismissMode": value})).unwrap())
+                .unwrap();
+            assert_eq!(saved.settings.island_dismiss_mode, expected);
+            let reloaded = SettingsStore::load(dir.path()).get().settings;
+            assert_eq!(reloaded.island_dismiss_mode, expected);
+            assert_eq!(
+                reloaded.island_displays["screen"].expand_mode,
+                Some(IslandExpandMode::Click)
+            );
+            assert!(!reloaded.dock_visible);
+        }
+        assert!(
+            serde_json::from_value::<SettingsPatch>(json!({"islandDismissMode": "invalid"}))
+                .is_err()
+        );
     }
 
     #[test]

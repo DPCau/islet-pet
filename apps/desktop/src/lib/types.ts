@@ -209,10 +209,12 @@ export interface IslandDisplay {
 }
 
 export type IslandMotion = "spring" | "reduced" | "off";
+export type IslandDismissMode = "outsideClick" | "button";
 
 export interface IslandPresentation {
   revision: number;
   motion: IslandMotion;
+  open: boolean;
   attached: boolean;
   headerHeight: number;
   cameraLeft: number;
@@ -272,6 +274,7 @@ export interface Settings {
   soundEnabled: boolean;
   islandTopOffset: number;
   islandIdleHidden?: boolean;
+  islandDismissMode: IslandDismissMode;
   islandMotion: IslandMotion;
   islandFollowSystemMotion: boolean;
   islandDisableMotionOnLowPower: boolean;

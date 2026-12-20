@@ -3,7 +3,7 @@ use crate::display::geometry::{at, menu_at, preferred, Display, Rect};
 use crate::display::IslandExpandMode;
 use crate::island_animation::{smooth, FrameTransition, IslandFrame};
 use crate::island_status::{rotation::Rotation, IslandStatus, StatusGroup};
-use crate::settings::{IslandMotion, Settings};
+use crate::settings::{IslandDismissMode, IslandMotion, Settings};
 use crate::state::AppState;
 use block2::RcBlock;
 use islet_core::HostId;
@@ -577,6 +577,7 @@ struct Drag {
 pub struct IslandPresentation {
     revision: u64,
     motion: IslandMotion,
+    open: bool,
     attached: bool,
     header_height: f64,
     camera_left: f64,
@@ -589,6 +590,38 @@ struct Detail {
     pinned: bool,
     closing: bool,
     leave_after: Option<Instant>,
+    opened_at: f64,
+}
+
+impl Detail {
+    fn dismisses_on_click(&self, mode: IslandDismissMode, timestamp: f64, inside: bool) -> bool {
+        mode == IslandDismissMode::OutsideClick
+            && self.pinned
+            && !self.closing
+            && timestamp >= self.opened_at
+            && !inside
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn only_current_fixed_outside_clicks_dismiss_detail() {
+    let mut detail = Detail {
+        temporary: false,
+        display: "screen-1".into(),
+        pinned: false,
+        closing: false,
+        leave_after: None,
+        opened_at: 10.,
+    };
+    assert!(!detail.dismisses_on_click(IslandDismissMode::OutsideClick, 11., false));
+    detail.pinned = true;
+    assert!(!detail.dismisses_on_click(IslandDismissMode::Button, 11., false));
+    assert!(!detail.dismisses_on_click(IslandDismissMode::OutsideClick, 11., true));
+    assert!(!detail.dismisses_on_click(IslandDismissMode::OutsideClick, 9., false));
+    assert!(detail.dismisses_on_click(IslandDismissMode::OutsideClick, 11., false));
+    detail.closing = true;
+    assert!(!detail.dismisses_on_click(IslandDismissMode::OutsideClick, 11., false));
 }
 
 #[derive(Default)]
@@ -617,6 +650,8 @@ struct Windows {
     drag: Option<Drag>,
     screen_observer: Option<Retained<ProtocolObject<dyn NSObjectProtocol>>>,
     click_monitor: Option<Retained<objc2::runtime::AnyObject>>,
+    global_click_monitor: Option<Retained<objc2::runtime::AnyObject>>,
+    compact_press: Option<isize>,
 }
 
 impl Windows {
@@ -684,6 +719,7 @@ impl Windows {
         let motion = settings.effective_island_motion(self.system_reduced, self.low_power);
         let mut presentation = IslandPresentation {
             motion,
+            open: self.detail.as_ref().is_some_and(|detail| !detail.closing),
             ..Default::default()
         };
         let mut closed = false;
@@ -932,6 +968,7 @@ impl Windows {
             pinned,
             closing: false,
             leave_after: None,
+            opened_at: NSProcessInfo::processInfo().systemUptime(),
         });
         self.paint(app, &settings, mtm);
         if let Some(handle) = app.get_webview_window("island") {
@@ -965,11 +1002,57 @@ impl Windows {
         if let Some(detail) = &mut self.detail {
             detail.pinned = true;
             detail.leave_after = None;
+            detail.opened_at = NSProcessInfo::processInfo().systemUptime();
         }
         if let Some(handle) = app.get_webview_window("island") {
             let _ = handle.set_focus();
         }
         self.mark_detail_read(&app.state::<Arc<AppState>>());
+    }
+
+    fn detail_contains(&self, pointer: NSPoint) -> bool {
+        self.detail.as_ref().is_some_and(|detail| {
+            self.chrome.get(&detail.display).is_some_and(|chrome| {
+                chrome.panel.isVisible()
+                    && chrome.style.is_some_and(|(radius, notch, _)| {
+                        chrome
+                            .frame
+                            .contains_rounded(pointer.x, pointer.y, radius, notch)
+                    })
+            })
+        })
+    }
+
+    fn dismiss_on_outside_click(
+        &mut self,
+        app: &AppHandle,
+        pointer: NSPoint,
+        timestamp: f64,
+        mtm: MainThreadMarker,
+    ) -> bool {
+        let settings = app.state::<Arc<AppState>>().settings.get().settings;
+        if self.detail.as_ref().is_some_and(|detail| {
+            detail.dismisses_on_click(
+                settings.island_dismiss_mode,
+                timestamp,
+                self.detail_contains(pointer),
+            )
+        }) {
+            self.close_detail(app, &settings, mtm);
+            return true;
+        }
+        false
+    }
+
+    fn close_detail(&mut self, app: &AppHandle, settings: &Settings, mtm: MainThreadMarker) {
+        if let Some(detail) = &mut self.detail {
+            detail.closing = true;
+            detail.leave_after = None;
+            self.hover_target = Some(detail.display.clone());
+            self.hover_blocked = true;
+        }
+        self.hover_after = None;
+        self.paint(app, settings, mtm);
     }
 
     fn hover_display(&self, settings: &Settings, pointer: NSPoint) -> Option<&Display> {
@@ -1451,21 +1534,42 @@ pub fn setup(app: &AppHandle) {
         let mtm = MainThreadMarker::new().unwrap();
         let mouse_event = unsafe { event.as_ref() };
         let number = mouse_event.windowNumber();
-        if mouse_event.r#type() == NSEventType::LeftMouseDown {
+        let kind = mouse_event.r#type();
+        let pointer = mouse_event.window(mtm).map_or_else(
+            || mouse_event.locationInWindow(),
+            |window| window.convertPointToScreen(mouse_event.locationInWindow()),
+        );
+        if kind != NSEventType::LeftMouseUp {
             let is_detail = owner.get_webview_window("island").is_some_and(|handle| {
                 window_handle(&handle).is_some_and(|window| window.windowNumber() == number)
             });
-            if is_detail {
-                with_windows(|windows| {
-                    if windows
-                        .detail
-                        .as_ref()
-                        .is_some_and(|detail| !detail.pinned && !detail.closing)
+            with_windows(|windows| {
+                windows.compact_press = None;
+                if windows.dismiss_on_outside_click(&owner, pointer, mouse_event.timestamp(), mtm) {
+                    return;
+                }
+                if kind == NSEventType::LeftMouseDown {
+                    if is_detail
+                        && windows.detail_contains(pointer)
+                        && windows
+                            .detail
+                            .as_ref()
+                            .is_some_and(|detail| !detail.pinned && !detail.closing)
                     {
                         windows.pin_detail(&owner);
                     }
-                });
-            }
+                    // Only a press that began with no fixed detail may open a
+                    // compact overlay. In particular, do not reopen it on the
+                    // mouse-up of a click that just dismissed another screen.
+                    if !windows.detail.as_ref().is_some_and(|detail| detail.pinned) {
+                        windows.compact_press = Some(number);
+                    }
+                }
+            });
+            return event.as_ptr();
+        }
+        let pressed_here = with_windows(|windows| windows.compact_press.take() == Some(number));
+        if !pressed_here {
             return event.as_ptr();
         }
         let target = WINDOWS.with_borrow(|windows| {
@@ -1490,13 +1594,35 @@ pub fn setup(app: &AppHandle) {
     });
     let monitor = unsafe {
         NSEvent::addLocalMonitorForEventsMatchingMask_handler(
-            NSEventMask::LeftMouseDown | NSEventMask::LeftMouseUp,
+            NSEventMask::LeftMouseDown
+                | NSEventMask::LeftMouseUp
+                | NSEventMask::RightMouseDown
+                | NSEventMask::OtherMouseDown,
             &click,
         )
     };
+    // AppKit's local monitor sees only this process. Its global mouse-only
+    // counterpart delivers clicks in other applications without consuming them
+    // or requesting keyboard/Accessibility privileges. Both run on the main thread.
+    let owner = app.clone();
+    let global_click = RcBlock::new(move |event: NonNull<NSEvent>| {
+        let mtm = MainThreadMarker::new().unwrap();
+        let event = unsafe { event.as_ref() };
+        // A global event has no local NSWindow; its location is in screen coordinates.
+        let pointer = event.locationInWindow();
+        with_windows(|windows| {
+            windows.compact_press = None;
+            windows.dismiss_on_outside_click(&owner, pointer, event.timestamp(), mtm);
+        });
+    });
+    let global_monitor = NSEvent::addGlobalMonitorForEventsMatchingMask_handler(
+        NSEventMask::LeftMouseDown | NSEventMask::RightMouseDown | NSEventMask::OtherMouseDown,
+        &global_click,
+    );
     with_windows(|windows| {
         windows.screen_observer = Some(observer);
         windows.click_monitor = monitor;
+        windows.global_click_monitor = global_monitor;
     });
 
     let owner = app.clone();
@@ -1610,16 +1736,7 @@ pub fn show_for_board(app: &AppHandle) -> Result<(), String> {
 pub fn hide(app: &AppHandle) {
     let mtm = MainThreadMarker::new().unwrap();
     let settings = app.state::<Arc<AppState>>().settings.get().settings;
-    with_windows(|windows| {
-        if let Some(detail) = &mut windows.detail {
-            detail.closing = true;
-            detail.leave_after = None;
-            windows.hover_target = Some(detail.display.clone());
-            windows.hover_blocked = true;
-        }
-        windows.hover_after = None;
-        windows.paint(app, &settings, mtm);
-    });
+    with_windows(|windows| windows.close_detail(app, &settings, mtm));
 }
 
 pub fn preview(display: &str) {

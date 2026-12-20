@@ -22,6 +22,7 @@ const DEFAULT: Settings = {
   reducedMotion: false,
   soundEnabled: false,
   islandTopOffset: 8,
+  islandDismissMode: "outsideClick",
   islandMotion: "spring",
   islandFollowSystemMotion: true,
   islandDisableMotionOnLowPower: true,
