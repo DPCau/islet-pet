@@ -3,6 +3,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { api, isTauri, nativeMacWindows } from "../lib/api";
 import { DEFAULT_PET, drawBuiltinPet } from "../lib/builtinPets";
+import { HOST_LABEL } from "../lib/hostLabels";
 import { spriteCell } from "../lib/petSprites";
 import { useSettings } from "../lib/useSettings";
 import { useSnapshot } from "../lib/useSnapshot";
@@ -207,7 +208,10 @@ export function Pet() {
         style={native ? { zoom: fit } : undefined}
       >
         {bubble && (
-          <div className={`pet-bubble ${mood === "waiting" ? "waiting" : ""}`}>{bubble}</div>
+          <div className={`pet-bubble ${mood === "waiting" ? "waiting" : ""}`}
+            style={{ fontSize: settings.petBubbleFontSize }}>
+            <span>{bubble}</span>
+          </div>
         )}
         <div
           className="pet-stage"
@@ -220,10 +224,9 @@ export function Pet() {
               <BuiltinCanvas id={pack?.source === "builtin" ? pack.id : DEFAULT_PET} mood={mood} reducedMotion={reduced} />
             )}
           </div>
-          <div className="pet-mood-pill">
+          <div className="pet-mood-pill" style={{ fontSize: settings.petStatusFontSize }}>
             <i style={{ background: moodColor(mood) }} />
-            {MOOD_LABEL[mood]}
-            {snapshot.pet.host ? ` · ${snapshot.pet.host}` : ""}
+            <span>{MOOD_LABEL[mood]}{snapshot.pet.host && <> · {HOST_LABEL[snapshot.pet.host]}</>}</span>
           </div>
         </div>
       </div>

@@ -86,6 +86,8 @@ pub struct Settings {
     pub pet_enabled: bool,
     pub pet_id: String,
     pub pet_scale: f64,
+    pub pet_bubble_font_size: u8,
+    pub pet_status_font_size: u8,
     pub reduced_motion: bool,
     pub sound_enabled: bool,
     pub island_top_offset: f64,
@@ -117,6 +119,8 @@ impl Default for Settings {
             pet_enabled: true,
             pet_id: crate::pets::BUILTIN_ID.into(),
             pet_scale: 1.0,
+            pet_bubble_font_size: 11,
+            pet_status_font_size: 8,
             reduced_motion: false,
             sound_enabled: false,
             island_top_offset: 8.0,
@@ -152,6 +156,8 @@ impl Settings {
 
     pub fn sanitize(mut self) -> Self {
         self.pet_scale = self.pet_scale.clamp(0.6, 1.6);
+        self.pet_bubble_font_size = self.pet_bubble_font_size.clamp(10, 20);
+        self.pet_status_font_size = self.pet_status_font_size.clamp(8, 16);
         self.island_top_offset = self.island_top_offset.clamp(0.0, 240.0);
         self.island_rotation_seconds = self.island_rotation_seconds.clamp(2, 30);
         self.island_icon_hosts = ISLAND_ICON_HOSTS
@@ -184,6 +190,8 @@ pub struct SettingsPatch {
     pub pet_enabled: Option<bool>,
     pub pet_id: Option<String>,
     pub pet_scale: Option<f64>,
+    pub pet_bubble_font_size: Option<u8>,
+    pub pet_status_font_size: Option<u8>,
     pub reduced_motion: Option<bool>,
     pub sound_enabled: Option<bool>,
     pub island_top_offset: Option<f64>,
@@ -218,6 +226,8 @@ impl SettingsPatch {
             pet_enabled,
             pet_id,
             pet_scale,
+            pet_bubble_font_size,
+            pet_status_font_size,
             reduced_motion,
             sound_enabled,
             island_top_offset,
@@ -353,6 +363,36 @@ pub struct RuntimeInfo {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn pet_fonts_migrate_clamp_and_save_independently() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("settings.json"),
+            r#"{"petScale":0.75,"petX":-38}"#,
+        )
+        .unwrap();
+        let load = || SettingsStore::load(dir.path());
+        let fonts = || {
+            let saved = load().get().settings;
+            assert_eq!((saved.pet_scale, saved.pet_x), (0.75, Some(-38.)));
+            (saved.pet_bubble_font_size, saved.pet_status_font_size)
+        };
+        let save = |patch| {
+            load()
+                .patch(serde_json::from_value(patch).unwrap())
+                .unwrap()
+        };
+        assert_eq!(fonts(), (11, 8));
+        save(json!({"petBubbleFontSize": 18}));
+        assert_eq!(fonts(), (18, 8));
+        save(json!({"petStatusFontSize": 15}));
+        assert_eq!(fonts(), (18, 15));
+        save(json!({"petBubbleFontSize": 0, "petStatusFontSize": 255}));
+        assert_eq!(fonts(), (10, 16));
+        save(json!({"petBubbleFontSize": 255, "petStatusFontSize": 0}));
+        assert_eq!(fonts(), (20, 8));
+    }
 
     #[test]
     fn appearance_and_proxy_migrate_and_persist_without_touching_other_settings() {

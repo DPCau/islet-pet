@@ -4,6 +4,8 @@ import { createSettingsUpdates } from "./settingsUpdates";
 import { HOST_IDS } from "./hostLabels";
 import type { Settings, SettingsPatch } from "./types";
 
+export const DEFAULT_PET_FONTS = { petBubbleFontSize: 11, petStatusFontSize: 8 };
+
 const DEFAULT: Settings = {
   appearance: "auto",
   updateProxy: { mode: "system" },
@@ -16,6 +18,7 @@ const DEFAULT: Settings = {
   petEnabled: true,
   petId: "iPets-default",
   petScale: 1,
+  ...DEFAULT_PET_FONTS,
   reducedMotion: false,
   soundEnabled: false,
   islandTopOffset: 8,

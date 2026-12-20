@@ -122,6 +122,9 @@ pub mod rotation {
     pub struct Rotation {
         showing_work: bool,
         since: Option<Instant>,
+        displayed: Option<(StatusGroup, bool)>,
+        fade_tick: Option<Instant>,
+        visibility: f64,
     }
 
     impl Rotation {
@@ -152,23 +155,51 @@ pub mod rotation {
             (status.pending.as_ref().unwrap_or(&status.fallback), false)
         }
 
-        pub fn needs_frame(&self, now: Instant, interval: Duration, motion: IslandMotion) -> bool {
-            self.since.is_some_and(|since| {
-                let elapsed = now.duration_since(since);
-                elapsed >= interval || self.opacity(now, interval, motion) < 1.
-            })
+        pub fn needs_frame(&self, now: Instant, interval: Duration) -> bool {
+            self.fade_tick.is_some()
+                || self
+                    .since
+                    .is_some_and(|since| now.duration_since(since) >= interval)
         }
 
-        pub fn opacity(&self, now: Instant, interval: Duration, motion: IslandMotion) -> f64 {
-            let fade = match motion {
-                IslandMotion::Spring => 0.12,
-                IslandMotion::Reduced => 0.07,
-                IslandMotion::Off => return 1.,
+        // Change pages at zero opacity. Progress updates on the same page stay live
+        // and a new request can reverse a fade without restarting the timer.
+        pub fn sample(
+            &mut self,
+            status: &IslandStatus,
+            now: Instant,
+            motion: IslandMotion,
+        ) -> (&StatusGroup, bool, f64) {
+            let (next, dot) = self.visible(status);
+            let duration: f64 = match motion {
+                IslandMotion::Spring => 0.10,
+                IslandMotion::Reduced => 0.06,
+                IslandMotion::Off => 0.,
             };
-            self.since.map_or(1., |since| {
-                let elapsed = now.duration_since(since).as_secs_f64();
-                (elapsed.min(interval.as_secs_f64() - elapsed) / fade).clamp(0., 1.)
-            })
+            let initial = self.displayed.is_none();
+            let (current, current_dot) = self.displayed.get_or_insert_with(|| (next.clone(), dot));
+            let step = self.fade_tick.map_or(0., |last| {
+                now.saturating_duration_since(last).as_secs_f64() / duration.max(0.001)
+            });
+            if initial || motion == IslandMotion::Off {
+                self.visibility = 1.;
+            } else if current.label != next.label {
+                self.visibility = (self.visibility - step).max(0.);
+            } else {
+                self.visibility = (self.visibility + step).min(1.);
+            }
+            if (motion == IslandMotion::Off || current.label == next.label || self.visibility == 0.)
+                && (*current != *next || *current_dot != dot)
+            {
+                current.clone_from(next);
+                *current_dot = dot;
+            }
+            self.fade_tick = (current.label != next.label || self.visibility < 1.).then_some(now);
+            (
+                current,
+                *current_dot,
+                crate::island_animation::smooth(self.visibility),
+            )
         }
     }
 }
@@ -342,6 +373,35 @@ mod tests {
         assert!(IslandStatus::from(&core.snapshot(now + 2))
             .pending
             .is_none());
+    }
+
+    #[test]
+    fn status_changes_fade_once_and_progress_does_not_restart_the_fade() {
+        use crate::settings::IslandMotion;
+        let now = Instant::now();
+        let mut rotation = rotation::Rotation::default();
+        let mut status = IslandStatus::default();
+        status.fallback.label = "待命中";
+        let at = |ms| now + Duration::from_millis(ms);
+        let motion = IslandMotion::Spring;
+        assert_eq!(rotation.sample(&status, now, motion).2, 1.);
+        status.work = Some(StatusGroup {
+            label: "工作中",
+            ..Default::default()
+        });
+        rotation.sample(&status, now, motion);
+        let (old, _, alpha) = rotation.sample(&status, at(50), motion);
+        assert_eq!((old.label, alpha), ("待命中", 0.5));
+        let (new, _, alpha) = rotation.sample(&status, at(100), motion);
+        assert_eq!((new.label, alpha), ("工作中", 0.));
+        status.work.as_mut().unwrap().meta = "73%".into();
+        let (new, _, alpha) = rotation.sample(&status, at(150), motion);
+        assert_eq!((new.meta.as_str(), alpha), ("73%", 0.5));
+        assert_eq!(rotation.sample(&status, at(200), motion).2, 1.);
+        assert!(!rotation.needs_frame(at(200), Duration::from_secs(5)));
+        status.work = None;
+        let (idle, _, alpha) = rotation.sample(&status, at(201), IslandMotion::Off);
+        assert_eq!((idle.label, alpha), ("待命中", 1.));
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! Native overlay and pet windows. All AppKit objects live on the main thread.
 use crate::display::geometry::{at, menu_at, preferred, Display, Rect};
 use crate::display::IslandExpandMode;
-use crate::island_animation::FrameTransition;
+use crate::island_animation::{smooth, FrameTransition, IslandFrame};
 use crate::island_status::{rotation::Rotation, IslandStatus, StatusGroup};
 use crate::settings::{IslandMotion, Settings};
 use crate::state::AppState;
@@ -227,7 +227,7 @@ struct NotchMask {
     layer: Retained<CALayer>,
     camera: Retained<CALayer>,
     bottom: Retained<CALayer>,
-    geometry: (Rect, Rect, f64),
+    geometry: (Rect, Rect, f64, f64),
 }
 
 struct Overlay {
@@ -239,7 +239,6 @@ struct Overlay {
     restore_after: Option<Instant>,
     retracted: bool,
     transition: FrameTransition,
-    width: FrameTransition,
     frame: Rect,
     style: Option<(f64, bool, bool)>,
     text: Option<LabelLayout>,
@@ -268,6 +267,7 @@ impl Overlay {
         panel.setHasShadow(false);
         panel.setHidesOnDeactivate(false);
         panel.setMovable(false);
+        panel.setAnimationBehavior(NSWindowAnimationBehavior::None);
         panel.setLevel(NSStatusWindowLevel + 1);
         panel.setCollectionBehavior(
             NSWindowCollectionBehavior::CanJoinAllSpaces
@@ -312,7 +312,6 @@ impl Overlay {
             restore_after: None,
             retracted: false,
             transition: FrameTransition::default(),
-            width: FrameTransition::default(),
             frame: Rect::default(),
             style: None,
             text: None,
@@ -348,25 +347,37 @@ impl Overlay {
         }
     }
 
-    fn animate(&mut self, target: Rect, now: Instant, motion: IslandMotion) -> Rect {
-        if !self.panel.isVisible() {
-            self.transition.reset(target);
+    // A hit target must not paint a second silhouette over the rounded backing.
+    // AppKit passes through fully transparent pixels even on an interactive panel.
+    fn hit_target(mtm: MainThreadMarker) -> Self {
+        let overlay = Self::new(mtm);
+        if let Some(layer) = overlay.panel.contentView().and_then(|view| view.layer()) {
+            layer.setBackgroundColor(Some(&NSColor::colorWithWhite_alpha(0., 0.01).CGColor()));
         }
-        self.transition.update(now, target, motion)
+        overlay.panel.setLevel(NSStatusWindowLevel + 2);
+        overlay
     }
 
-    fn clip_menu(&mut self, camera: Option<Rect>, bar_bottom: f64) {
+    fn clip_menu(&mut self, camera: Option<Rect>, bar_bottom: f64, shape: IslandFrame) {
         let Some(layer) = self.panel.contentView().and_then(|view| view.layer()) else {
             return;
         };
-        let Some(camera) = camera else {
+        // Clear the entire header before the WebView fades in. Round the
+        // shoulders of a calibrated status row where it meets the menu bar.
+        let amount = smooth(shape.menu_clip) * shape.label_alpha();
+        let Some(camera) = camera.filter(|_| amount > 0.) else {
             if self.notch_mask.take().is_some() {
                 unsafe { layer.setMask(None) };
             }
             return;
         };
         let frame = self.frame;
-        let geometry = (frame, camera, bar_bottom);
+        let camera = Rect {
+            x: frame.x + (camera.x - frame.x) * amount,
+            w: frame.w + (camera.w - frame.w) * amount,
+            ..camera
+        };
+        let geometry = (frame, camera, bar_bottom, shape.radius);
         if self
             .notch_mask
             .as_ref()
@@ -374,8 +385,6 @@ impl Overlay {
         {
             return;
         }
-        CATransaction::begin();
-        CATransaction::setDisableActions(true);
         let mask = self.notch_mask.get_or_insert_with(|| {
             let mask = NotchMask {
                 layer: CALayer::layer(),
@@ -405,13 +414,20 @@ impl Overlay {
             w: camera.w,
             h: frame.h,
         }));
+        mask.camera.setMaskedCorners(
+            CACornerMask::LayerMinXMinYCorner | CACornerMask::LayerMaxXMinYCorner,
+        );
+        mask.camera.setCornerRadius(shape.radius);
+        mask.bottom.setMaskedCorners(
+            CACornerMask::LayerMinXMaxYCorner | CACornerMask::LayerMaxXMaxYCorner,
+        );
+        mask.bottom.setCornerRadius(shape.radius.min(depth / 2.));
         mask.bottom.setFrame(native(Rect {
             x: 0.,
             y: 0.,
             w: frame.w,
             h: depth,
         }));
-        CATransaction::commit();
     }
 
     fn hover(&mut self, in_menu: bool, in_status: bool, now: Instant) {
@@ -584,14 +600,12 @@ struct Windows {
     status_model: IslandStatus,
     rotation: Rotation,
     rotation_interval: Duration,
-    status_alpha: f64,
     sequence: u64,
     hover_target: Option<String>,
     hover_after: Option<Instant>,
     hover_blocked: bool,
     detail: Option<Detail>,
-    detail_frame: FrameTransition,
-    detail_anchor: Option<(f64, f64, f64)>,
+    detail_mask: Option<Retained<CALayer>>,
     presentation: IslandPresentation,
     system_reduced: bool,
     low_power: bool,
@@ -649,7 +663,6 @@ impl Windows {
                     .filter(|_| detail.pinned && !detail.closing)
                 {
                     detail.display.clone_from(&fallback.id);
-                    self.detail_anchor = None;
                 } else {
                     self.finish_close(app);
                 }
@@ -669,18 +682,23 @@ impl Windows {
             self.preview = None;
         }
         let motion = settings.effective_island_motion(self.system_reduced, self.low_power);
-        self.place_detail(app, settings, motion, now);
+        let mut presentation = IslandPresentation {
+            motion,
+            ..Default::default()
+        };
+        let mut closed = false;
         let interval = Duration::from_secs(settings.island_rotation_seconds.into());
         self.rotation_interval = interval;
         self.rotation.update(&self.status_model, now, interval);
-        let (group, pending_dot) = self.rotation.visible(&self.status_model);
-        self.status_alpha = self.rotation.opacity(now, interval, motion);
+        let (group, pending_dot, opacity) = self.rotation.sample(&self.status_model, now, motion);
         let content = StatusContent {
             group,
             pending_dot,
-            opacity: self.status_alpha,
+            opacity,
         };
         let menu = menu_at(&self.displays, pointer.x, pointer.y);
+        CATransaction::begin();
+        CATransaction::setDisableActions(true);
         for display in &self.displays {
             let id = &display.id;
             let open = self.detail.as_ref().filter(|detail| &detail.display == id);
@@ -689,20 +707,9 @@ impl Windows {
                 .as_ref()
                 .is_some_and(|(target, _)| target == id);
             let active = preview || self.status_model.active;
-            if (!visible(display, settings) && !open.is_some_and(|detail| detail.temporary))
-                || (settings.island_idle_hidden && !active && open.is_none())
+            let hidden = !visible(display, settings) || (settings.island_idle_hidden && !active);
+            if hidden && open.is_none() && !self.chrome.get(id).is_some_and(|c| c.panel.isVisible())
             {
-                if let Some(panel) = self.chrome.get_mut(id) {
-                    panel.retracted = false;
-                    panel.restore_after = None;
-                    panel.hide();
-                }
-                if let Some(panel) = self.status.get(id) {
-                    panel.hide();
-                }
-                if let Some(panel) = self.cameras.get(id) {
-                    panel.hide();
-                }
                 continue;
             }
             let defaults = Default::default();
@@ -727,37 +734,7 @@ impl Windows {
             let radius = prefs
                 .radius
                 .unwrap_or(if notch { 12. } else { body.h / 2. });
-            if let Some(camera) = display.camera {
-                // Only the physical camera rectangle can intercept clicks in the bar.
-                let panel = self
-                    .cameras
-                    .entry(id.clone())
-                    .or_insert_with(|| Overlay::new(mtm));
-                panel.panel.setLevel(NSStatusWindowLevel + 2);
-                panel.draw(camera, 0., true, open.is_none());
-                if open.is_some() {
-                    chrome.hide();
-                    if let Some(panel) = self.status.get(id) {
-                        panel.hide();
-                    }
-                    continue;
-                }
-            }
-            if !notch {
-                if open.is_some() {
-                    chrome.hide();
-                } else {
-                    let target = if chrome.retracted { below } else { body };
-                    let frame = chrome.animate(target, now, motion);
-                    // Enable the capsule only where its entire frame is below the menu bar.
-                    let interactive =
-                        chrome.retracted && frame.top() <= display.frame.top() - display.bar;
-                    chrome.draw(frame, radius, false, interactive);
-                    chrome.labels(content, capsule_columns(frame), settings, display.scale);
-                }
-                continue;
-            }
-            let wing = if active && !chrome.retracted {
+            let wing = if notch && active && !chrome.retracted {
                 prefs
                     .wing
                     .unwrap_or(56.)
@@ -766,49 +743,117 @@ impl Windows {
             } else {
                 0.
             };
-            let show_status = chrome.retracted || (active && wing < 40.);
-            let down = if show_status {
-                body.y - below.y
-            } else if active {
-                prefs.down.unwrap_or(4.)
-            } else {
-                0.
-            };
-            let frame = chrome.animate(
-                center_rect(body.center(), body.top(), body.w, body.h + down),
-                now,
-                motion,
-            );
-            let width = center_rect(body.center(), body.top(), body.w + 2. * wing, body.h);
-            if !chrome.panel.isVisible() {
-                chrome.width.reset(width);
+            let show_status = notch && (chrome.retracted || (active && wing < 40.));
+            let mut compact = IslandFrame::compact(body, radius);
+            if notch {
+                let down = if show_status {
+                    body.y - below.y
+                } else if active {
+                    prefs.down.unwrap_or(4.)
+                } else {
+                    0.
+                };
+                compact.bounds =
+                    center_rect(body.center(), body.top(), body.w + 2. * wing, body.h + down);
+                compact.wings = if wing >= 40. { 1. } else { 0. };
+                compact.status = if show_status { 1. } else { 0. };
+                if chrome.retracted
+                    && display
+                        .camera
+                        .is_some_and(|camera| body.x != camera.x || body.w != camera.w)
+                {
+                    compact.menu_clip = 1.;
+                }
+            } else if chrome.retracted {
+                compact.bounds = below;
             }
-            let width_motion = if chrome.retracted && motion == IslandMotion::Spring {
-                IslandMotion::Reduced
-            } else {
-                motion
+            let mut invisible = IslandFrame::compact(body, radius);
+            invisible.opacity = 0.;
+            if hidden {
+                compact = invisible;
+            }
+            let expanded =
+                open.map(|_| detail_layout(display, body, self.detail_height, &mut presentation));
+            let closing = open.is_some_and(|detail| detail.closing);
+            let target = expanded
+                .filter(|_| !closing)
+                .map(IslandFrame::expanded)
+                .unwrap_or(compact);
+            if !chrome.panel.isVisible() {
+                chrome
+                    .transition
+                    .reset(if hidden || settings.island_idle_hidden {
+                        invisible
+                    } else {
+                        compact
+                    });
+            }
+            let mut shape = chrome.transition.update(now, target, motion);
+            shape.bounds = display.frame.contain(shape.bounds);
+            let frame = shape.bounds;
+            let settled = !chrome.transition.running();
+            let collapsed = open.is_none() || (closing && settled);
+            closed |= closing && settled;
+            if hidden && collapsed && settled {
+                chrome.hide();
+                chrome.retracted = false;
+                chrome.restore_after = None;
+                if let Some(panel) = self.status.get(id) {
+                    panel.hide();
+                }
+                if let Some(panel) = self.cameras.get(id) {
+                    panel.hide();
+                }
+                continue;
+            }
+
+            // A single panel owns all black pixels, including both lower camera corners.
+            // Neither the hit targets nor the WebView ever replace it during a transition.
+            let interactive = collapsed
+                && !hidden
+                && !notch
+                && chrome.retracted
+                && frame.top() <= display.frame.top() - display.bar;
+            chrome.panel.setAlphaValue(shape.opacity);
+            chrome.draw(frame, shape.radius, notch, interactive);
+            chrome.clip_menu(display.camera, display.frame.top() - display.bar, shape);
+            if let Some(camera) = display.camera {
+                let panel = self
+                    .cameras
+                    .entry(id.clone())
+                    .or_insert_with(|| Overlay::hit_target(mtm));
+                panel.draw(camera, shape.radius, true, collapsed && !hidden);
+            }
+            if let Some(layout) = expanded {
+                if let Some(handle) = app.get_webview_window("island") {
+                    if let Some(window) = window_handle(&handle) {
+                        place_detail(window, &mut self.detail_mask, layout, shape, closing, notch);
+                    }
+                }
+            }
+            let content = StatusContent {
+                opacity: content.opacity * shape.label_alpha(),
+                ..content
             };
-            let width = chrome.width.update(now, width, width_motion).w;
-            let frame = center_rect(
-                body.center(),
-                body.top(),
-                width.max(body.w),
-                frame.h.max(body.h),
-            );
-            let frame = display.frame.contain(frame);
-            // AppKit hit testing uses a separate panel wholly below the menu bar.
-            // The chrome owns the continuous black shape and always passes clicks through.
-            chrome.draw(frame, radius, true, false);
-            // Calibration can make the black body wider than the physical camera.
-            // Keep that extra width below the menu when yielding to system items.
-            let camera = display
-                .camera
-                .filter(|camera| chrome.retracted && (body.x != camera.x || body.w != camera.w));
-            chrome.clip_menu(camera, display.frame.top() - display.bar);
+            if !notch {
+                chrome.labels(content, capsule_columns(frame), settings, display.scale);
+                if let Some(panel) = self.status.get(id) {
+                    panel.hide();
+                }
+                if let Some(panel) = self.cameras.get(id) {
+                    panel.hide();
+                }
+                continue;
+            }
             let drawn_wing = (frame.w - body.w) / 2.;
-            if wing >= 40. && drawn_wing >= 40. {
+            if shape.wings > 0. && drawn_wing > 30. {
                 chrome.labels(
-                    content,
+                    StatusContent {
+                        opacity: content.opacity
+                            * smooth(shape.wings)
+                            * smooth((drawn_wing - 30.) / 10.),
+                        ..content
+                    },
                     status_columns(frame, 3., drawn_wing - 6., body.h),
                     settings,
                     display.scale,
@@ -816,106 +861,48 @@ impl Windows {
             } else {
                 chrome.hide_labels();
             }
-            let visible_status_height = (status_top - frame.y).min(STATUS_HEIGHT);
-            if show_status && visible_status_height >= 16. {
+            let visible_height = (status_top - frame.y).min(STATUS_HEIGHT);
+            if shape.status > 0. && visible_height > 14. {
                 let panel = self
                     .status
                     .entry(id.clone())
-                    .or_insert_with(|| Overlay::new(mtm));
-                let region =
-                    center_rect(below.center(), status_top, below.w, visible_status_height);
-                panel.draw(region, radius, true, true);
-                panel.labels(content, capsule_columns(region), settings, display.scale);
+                    .or_insert_with(|| Overlay::hit_target(mtm));
+                let region = center_rect(
+                    below.center(),
+                    status_top,
+                    below.w.min(frame.w),
+                    visible_height,
+                );
+                panel.draw(
+                    region,
+                    shape.radius,
+                    true,
+                    collapsed && show_status && !hidden,
+                );
+                panel.labels(
+                    StatusContent {
+                        opacity: content.opacity
+                            * shape.opacity
+                            * smooth(shape.status)
+                            * smooth((visible_height - 14.) / 12.),
+                        ..content
+                    },
+                    capsule_columns(region),
+                    settings,
+                    display.scale,
+                );
             } else if let Some(panel) = self.status.get(id) {
                 panel.hide();
             }
         }
-    }
-
-    fn place_detail(
-        &mut self,
-        app: &AppHandle,
-        settings: &Settings,
-        motion: IslandMotion,
-        now: Instant,
-    ) {
-        let mut presentation = IslandPresentation {
-            motion,
-            ..Default::default()
-        };
-        if let Some(detail) = &self.detail {
-            if let Some(display) = self
-                .displays
-                .iter()
-                .find(|screen| screen.id == detail.display)
-            {
-                let prefs = settings
-                    .island_displays
-                    .get(&display.id)
-                    .cloned()
-                    .unwrap_or_default();
-                let body = display.island(&prefs);
-                let camera = display.camera;
-                let top = display.frame.top();
-                let width = camera.map_or(DETAIL_WIDTH.max(body.w), |camera| {
-                    let camera_offset = (camera.center() - body.center()).abs();
-                    DETAIL_WIDTH.max(camera.w + 2. * (camera_offset + 72.))
-                });
-                let height = self.detail_height.clamp(140., 900.);
-                let header = camera.map_or(0., |camera| display.bar.max(camera.h));
-                let area = Rect {
-                    h: top - display.work.y,
-                    ..display.work
-                };
-                let target = area.contain(center_rect(
-                    body.center(),
-                    top,
-                    width,
-                    if detail.closing { 1. } else { height + header },
-                ));
-                presentation.attached = display.camera.is_some();
-                if let Some(camera) = camera {
-                    presentation.header_height = header;
-                    presentation.camera_left = (camera.x - target.x).clamp(0., target.w);
-                    presentation.camera_right = (camera.right() - target.x).clamp(0., target.w);
-                }
-                if let Some(handle) = app.get_webview_window("island") {
-                    if let Some(window) = window_handle(&handle) {
-                        // Position and width take effect immediately. Animate height around
-                        // the anchor so the camera exclusion and body layout stay aligned.
-                        let current = rect(window.frame());
-                        let anchor = (target.x, target.w, top);
-                        if self.detail_anchor != Some(anchor) {
-                            let h = if self.detail_anchor.is_some() && window.isVisible() {
-                                current.h
-                            } else {
-                                1.
-                            };
-                            self.detail_frame.reset(Rect {
-                                y: top - h,
-                                h,
-                                ..target
-                            });
-                            self.detail_anchor = Some(anchor);
-                        }
-                        let frame = self.detail_frame.update(now, target, motion);
-                        let frame = area.contain(frame);
-                        if current != frame {
-                            window.setFrame_display(native(frame), true);
-                        }
-                        window.setLevel(NSStatusWindowLevel + 1);
-                    }
-                }
-            }
-        }
-        if self.detail.as_ref().is_some_and(|detail| detail.closing) && !self.detail_frame.running()
-        {
+        if closed {
             self.finish_close(app);
             presentation = IslandPresentation {
                 motion,
                 ..Default::default()
             };
         }
+        CATransaction::commit();
         presentation.revision = self.presentation.revision;
         if presentation != self.presentation {
             presentation.revision += 1;
@@ -938,6 +925,7 @@ impl Windows {
     ) {
         let state = app.state::<Arc<AppState>>();
         let settings = state.settings.get().settings;
+        self.hover_blocked = false;
         self.detail = Some(Detail {
             temporary,
             display: id,
@@ -1033,29 +1021,32 @@ impl Windows {
     ) {
         if let Some(detail) = &mut self.detail {
             self.hover_after = None;
-            if detail.pinned || detail.closing {
+            if detail.pinned || (detail.closing && self.hover_blocked) {
                 return;
             }
             let on_other_screen = self.displays.iter().any(|display| {
                 display.id != detail.display && display.frame.contains(pointer.x, pointer.y)
             });
             let inside = !on_other_screen
-                && app
-                    .get_webview_window("island")
-                    .and_then(|handle| window_handle(&handle).map(|window| rect(window.frame())))
-                    .is_some_and(|frame| {
-                        frame.x <= pointer.x
-                            && pointer.x < frame.right()
-                            && frame.y <= pointer.y
-                            && pointer.y <= frame.top() + 8.
-                    });
+                && self.chrome.get(&detail.display).is_some_and(|chrome| {
+                    let frame = chrome.frame;
+                    frame.x <= pointer.x
+                        && pointer.x < frame.right()
+                        && frame.y <= pointer.y
+                        && pointer.y <= frame.top() + 8.
+                });
             let hover_enabled = settings
                 .island_displays
                 .get(&detail.display)
                 .and_then(|prefs| prefs.expand_mode)
                 .unwrap_or_default()
                 == IslandExpandMode::Hover;
-            if inside && hover_enabled {
+            if detail.closing {
+                if inside && hover_enabled && moved {
+                    detail.closing = false;
+                    self.paint(app, settings, mtm);
+                }
+            } else if inside && hover_enabled {
                 detail.leave_after = None;
             } else if now >= *detail.leave_after.get_or_insert(now + HOVER_CLOSE_DELAY)
                 || !hover_enabled
@@ -1095,8 +1086,6 @@ impl Windows {
 
     fn finish_close(&mut self, app: &AppHandle) {
         self.detail = None;
-        self.detail_frame = FrameTransition::default();
-        self.detail_anchor = None;
         if let Some(handle) = app.get_webview_window("island") {
             if let Some(window) = window_handle(&handle) {
                 window.orderOut(None);
@@ -1249,6 +1238,91 @@ impl Windows {
             }
         }
     }
+}
+
+fn detail_layout(
+    display: &Display,
+    body: Rect,
+    height: f64,
+    presentation: &mut IslandPresentation,
+) -> Rect {
+    let top = display.frame.top();
+    let width = display.camera.map_or(DETAIL_WIDTH.max(body.w), |camera| {
+        DETAIL_WIDTH.max(camera.w + 2. * ((camera.center() - body.center()).abs() + 72.))
+    });
+    let header = display
+        .camera
+        .map_or(0., |camera| display.bar.max(camera.h));
+    let area = Rect {
+        h: top - display.work.y,
+        ..display.work
+    };
+    let layout = area.contain(center_rect(
+        body.center(),
+        top,
+        width,
+        height.clamp(140., 900.) + header,
+    ));
+    if let Some(camera) = display.camera {
+        presentation.attached = true;
+        presentation.header_height = header;
+        presentation.camera_left = (camera.x - layout.x).clamp(0., layout.w);
+        presentation.camera_right = (camera.right() - layout.x).clamp(0., layout.w);
+    }
+    layout
+}
+
+// Keep WebKit at its final layout size. Only the native clipping layer follows
+// the outline, so changing width cannot rewrap text and retrigger ResizeObserver.
+fn place_detail(
+    window: &NSWindow,
+    mask: &mut Option<Retained<CALayer>>,
+    layout: Rect,
+    shape: IslandFrame,
+    closing: bool,
+    notch: bool,
+) {
+    if rect(window.frame()) != layout {
+        window.setFrame_display(native(layout), true);
+    }
+    window.setLevel(NSStatusWindowLevel + 3);
+    window.setIgnoresMouseEvents(closing || shape.detail < 0.95);
+    window.setAlphaValue(shape.detail_alpha() * shape.opacity);
+    let Some(view) = window.contentView() else {
+        return;
+    };
+    if !view.wantsLayer() {
+        view.setWantsLayer(true);
+    }
+    let Some(layer) = view.layer() else { return };
+    let clip = mask.get_or_insert_with(|| {
+        let clip = CALayer::layer();
+        clip.setBackgroundColor(Some(&NSColor::blackColor().CGColor()));
+        // This mask is retained here, belongs only to this window and has no superlayer.
+        unsafe { layer.setMask(Some(&clip)) };
+        clip
+    });
+    let bounds = shape.bounds;
+    let flipped = view.isFlipped();
+    clip.setFrame(native(Rect {
+        x: bounds.x - layout.x,
+        y: if flipped {
+            layout.top() - bounds.top()
+        } else {
+            bounds.y - layout.y
+        },
+        ..bounds
+    }));
+    let lower = CACornerMask::LayerMinXMinYCorner | CACornerMask::LayerMaxXMinYCorner;
+    let upper = CACornerMask::LayerMinXMaxYCorner | CACornerMask::LayerMaxXMaxYCorner;
+    clip.setMaskedCorners(if !notch {
+        lower | upper
+    } else if flipped {
+        upper
+    } else {
+        lower
+    });
+    clip.setCornerRadius(shape.radius);
 }
 
 fn visible(display: &Display, settings: &Settings) -> bool {
@@ -1442,10 +1516,7 @@ pub fn setup(app: &AppHandle) {
                     .as_ref()
                     .and_then(|detail| detail.leave_after)
                     .is_some_and(|until| now >= until);
-            let motion = windows.presentation.motion;
-            let interval = windows.rotation_interval;
-            let rotation_due = windows.rotation.needs_frame(now, interval, motion)
-                || windows.rotation.opacity(now, interval, motion) != windows.status_alpha;
+            let rotation_due = windows.rotation.needs_frame(now, windows.rotation_interval);
             if pointer_changed
                 || hover_due
                 || rotation_due
@@ -1453,10 +1524,8 @@ pub fn setup(app: &AppHandle) {
                     .preview
                     .as_ref()
                     .is_some_and(|(_, until)| now >= *until)
-                || windows.detail_frame.running()
                 || windows.chrome.values().any(|panel| {
-                    (panel.panel.isVisible()
-                        && (panel.transition.running() || panel.width.running()))
+                    (panel.panel.isVisible() && panel.transition.running())
                         || panel.restore_after.is_some_and(|until| now >= until)
                 })
             {
@@ -1563,8 +1632,9 @@ pub fn size(app: &AppHandle, height: f64) {
     let settings = app.state::<Arc<AppState>>().settings.get().settings;
     with_windows(|windows| {
         windows.detail_height = height;
-        let motion = settings.effective_island_motion(windows.system_reduced, windows.low_power);
-        windows.place_detail(app, &settings, motion, Instant::now());
+        if windows.detail.is_some() {
+            windows.paint(app, &settings, MainThreadMarker::new().unwrap());
+        }
     });
 }
 

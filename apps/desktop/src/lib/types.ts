@@ -266,6 +266,8 @@ export interface Settings {
   petEnabled: boolean;
   petId: string;
   petScale: number;
+  petBubbleFontSize: number;
+  petStatusFontSize: number;
   reducedMotion: boolean;
   soundEnabled: boolean;
   islandTopOffset: number;

@@ -2,7 +2,7 @@
 
 在 Mac 顶部看 AI 任务进度。需要你选方案或确认权限时，展开灵动岛就能处理。桌宠会跟着会话状态变化，也可以单独使用。
 
-**[下载 macOS ARM64 PKG 安装包](https://github.com/DPCau/islet-pet/releases/download/v0.2.1/Islet-Pet-0.2.1-macOS-arm64.pkg)**　·　[DMG 备用安装包](https://github.com/DPCau/islet-pet/releases/download/v0.2.1/Islet-Pet-0.2.1-macOS-arm64.dmg)　·　[SHA-256 校验文件](https://github.com/DPCau/islet-pet/releases/download/v0.2.1/Islet-Pet-0.2.1-macOS-arm64.pkg.sha256)
+**[下载 macOS ARM64 PKG 安装包](https://github.com/DPCau/islet-pet/releases/download/v0.2.2/Islet-Pet-0.2.2-macOS-arm64.pkg)**　·　[DMG 备用安装包](https://github.com/DPCau/islet-pet/releases/download/v0.2.2/Islet-Pet-0.2.2-macOS-arm64.dmg)　·　[SHA-256 校验文件](https://github.com/DPCau/islet-pet/releases/download/v0.2.2/Islet-Pet-0.2.2-macOS-arm64.pkg.sha256)
 
 仅适用于 Apple 芯片 Mac。应用使用 ad-hoc 签名，PKG 没有 Apple 安装器签名，两者均未公证。请先[核对下载文件](#安装和首次使用)。
 
@@ -18,9 +18,9 @@
 
 ## 安装和首次使用
 
-**从 v0.2.0 或更早版本升级**时，请先退出旧版，手动安装一次 v0.2.1。旧版没有更新公钥，后续版本才能在应用内安装。
+**从 v0.2.1 升级**时，可以直接在应用的「关于与更新」中下载安装。v0.2.0 或更早版本没有内置更新公钥，请先退出旧版，再通过 PKG 或 DMG 手动安装当前版本。
 
-1. 将 PKG 和校验文件下载到同一目录，在该目录执行 `shasum -a 256 -c Islet-Pet-0.2.1-macOS-arm64.pkg.sha256`，确认输出为 `OK`。
+1. 将 PKG 和校验文件下载到同一目录，在该目录执行 `shasum -a 256 -c Islet-Pet-0.2.2-macOS-arm64.pkg.sha256`，确认输出为 `OK`。
 2. 双击 PKG，按系统安装器提示完成安装，应用会直接放入「应用程序」，无需拖动 DMG。DMG 仍可作为备用恢复渠道。
 3. 若系统拦截，核对文件来源后，在「系统设置 → 隐私与安全性」为刚才打开的文件选择「仍要打开」，按系统提示认证。建议保留整机保护。
 4. 双击桌宠打开设置。到「通用 → 演示」依次点「开始一个任务」「推进到 64%」「向你提问」，无需安装 AI 工具。
@@ -35,8 +35,8 @@
 
 ![通用设置与三种外观预览](docs/assets/settings-general.png)
 
-- **灵动岛**支持逐屏开关、悬停预览或点击展开。忙碌和待办可以轮换显示。可以隐藏空闲状态，调整图标、动效和刘海位置。
-- **桌宠**内置两种造型，拖动即可跨屏。把兼容的[桌宠包](docs/pet-format.md)放入 `~/.islet-pet/pets/` 即可添加伙伴。
+- **灵动岛**支持逐屏开关、悬停预览或点击展开。展开与收起连续改变宽高和圆角，忙碌和待办状态渐隐渐显。可以隐藏空闲状态，调整图标、动效和刘海位置。
+- **桌宠**内置两种造型，拖动即可跨屏。可分别调整气泡文字和「状态 · 平台」的字号。把兼容的[桌宠包](docs/pet-format.md)放入 `~/.islet-pet/pets/` 即可添加伙伴。
 
 在「设置 → 通用 → 应用入口」可以分别控制 Dock 和菜单栏图标。关闭 Dock 后应用仍会运行，开启菜单栏图标即可从菜单栏左键打开设置。两个入口都关闭时，仍可从灵动岛或桌宠进入设置。菜单栏图标使用单色模板资源，会跟随 macOS 的浅色或深色菜单栏显示。
 
@@ -77,7 +77,9 @@
 
 在 Waveshare ESP32-P4-WIFI6-Touch-LCD-4.3 上进入配对，从「设置 → 设备」扫描并连接。按系统提示输入配对码，再核对两端的设备确认码并分别确认。桌面安装包不会刷写板子。
 
-伴侣协议 v3 分开展示八个来源，可按来源筛选待办、检查回写能力、查看异常原因和倒计时。可在板上逐次审批、选择答案，也可带着已有选择转到电脑输入文字。电脑锁屏时隐藏任务内容。旧版 v2 连接保留七来源统计。
+伴侣协议 v3/v4 分开展示八个来源，可按来源筛选待办、检查回写能力、查看异常原因和倒计时。可在板上逐次审批、选择答案，也可带着已有选择转到电脑输入文字。电脑锁屏时隐藏任务内容。旧版 v2 连接保留七来源统计。新版板端固件的主页和蓝牙连接页采用深色湖面布局。
+
+「设置 → 设备连接」提供离线固件更新模拟，包括传输、暂停、续传、校验和确认激活。真实蓝牙刷写尚未开放，板端固件仍需单独构建与刷写。
 
 [固件与配对说明](firmware/esp32-p4-companion/README.md) · [设备协议](docs/device-protocol.md)
 
@@ -96,4 +98,4 @@ node --test integrations/deepseek-harness/tests/*.test.mjs
 pnpm package:macos
 ```
 
-[从源码运行与隔离验证](docs/desktop-guide.md#从源码运行) · [架构与事件协议](docs/architecture.md) · [发布说明](docs/releases/v0.2.1.md) · [MIT 许可证](LICENSE)
+[从源码运行与隔离验证](docs/desktop-guide.md#从源码运行) · [架构与事件协议](docs/architecture.md) · [发布说明](docs/releases/v0.2.2.md) · [MIT 许可证](LICENSE)

@@ -119,6 +119,13 @@
 .row-desc, .host-note, .host-path { display: block; color: var(--muted); overflow-wrap: anywhere; }
 .row-title + .row-desc, .brand-name + .row-desc { margin-top: 3px; }
 
+.pet-font-title { display: flex; align-items: center; justify-content: space-between; }
+.settings-root .pet-font-reset { color: var(--accent); font-size: 12px; padding: 3px 0 3px 8px; }
+.pet-font-reset:enabled:hover { text-decoration: underline; }
+.pet-font-row .row-title { width: 78px; }
+.pet-font-sample { color: var(--muted); line-height: 26px; }
+.pet-font-value { min-width: 38px; text-align: right; font-variant-numeric: tabular-nums; }
+
 .appearance-options { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
 .appearance-option { padding: 0; text-align: left; border-radius: 10px; }
 .appearance-art {

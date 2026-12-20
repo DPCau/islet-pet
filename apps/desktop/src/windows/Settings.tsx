@@ -3,7 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { api, nativeMacWindows } from "../lib/api";
 import { drawBuiltinPet } from "../lib/builtinPets";
 import { HOST_IDS, HOST_LABEL, agentIcon } from "../lib/hostLabels";
-import { useSettings } from "../lib/useSettings";
+import { DEFAULT_PET_FONTS, useSettings } from "../lib/useSettings";
 import { AppearanceSettings } from "./AppearanceSettings";
 import { UpdateSettings } from "./UpdateSettings";
 import "../settings.css";
@@ -861,6 +861,30 @@ export function Settings() {
                 >
                   <FolderIcon /> 打开宠物目录
                 </button>
+              </div>
+            </div>
+
+            <div className="section">
+              <div className="section-label pet-font-title">
+                文字大小
+                <button type="button" className="pet-font-reset"
+                  disabled={!ready || (settings.petBubbleFontSize === DEFAULT_PET_FONTS.petBubbleFontSize &&
+                    settings.petStatusFontSize === DEFAULT_PET_FONTS.petStatusFontSize)}
+                  onClick={() => void update(DEFAULT_PET_FONTS)}>恢复默认字号</button>
+              </div>
+              <div className="panel">
+                {([
+                  ["petBubbleFontSize", "气泡文字", "有一条提问等你回答", 10, 20],
+                  ["petStatusFontSize", "状态 · 平台", "等你 · Codex", 8, 16],
+                ] as const).map(([field, label, sample, min, max]) => (
+                  <label className="row pet-font-row" key={field}>
+                    <span className="row-title">{label}</span>
+                    <span className="row-main pet-font-sample" style={{ fontSize: settings[field] }} aria-hidden="true">{sample}</span>
+                    <input type="range" aria-label={label + "字号"} disabled={!ready} min={min} max={max}
+                      value={settings[field]} onChange={(event) => void update({ [field]: Number(event.target.value) })} />
+                    <span className="pet-font-value">{settings[field]} px</span>
+                  </label>
+                ))}
               </div>
             </div>
 

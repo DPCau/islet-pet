@@ -1830,7 +1830,7 @@ checksum = "007d6e6b91097094791302ccc6cd0588e0700ddac5c6829035bcd71eff4dc433"
 
 [[package]]
 name = "islet-core"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -1838,7 +1838,7 @@ dependencies = [
 
 [[package]]
 name = "islet-device-protocol"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -1846,7 +1846,7 @@ dependencies = [
 
 [[package]]
 name = "islet-hook"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "dirs 5.0.1",
  "islet-core",
@@ -1858,7 +1858,7 @@ dependencies = [
 
 [[package]]
 name = "islet-hosts"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "islet-core",
  "libc",
@@ -1870,7 +1870,7 @@ dependencies = [
 
 [[package]]
 name = "islet-pet-desktop"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "axum",
  "base64 0.22.1",
