@@ -115,14 +115,14 @@ fn apply_visibility(app: &AppHandle, settings: &Settings) {
     }
 }
 
-fn demo_event(kind: EventKind, payload: Value) -> NormalizedEvent {
+fn demo_event(session_id: &str, kind: EventKind, payload: Value) -> NormalizedEvent {
     NormalizedEvent {
         v: islet_core::PROTOCOL_VERSION,
         id: format!("demo-{}", uuid::Uuid::new_v4()),
         ts: 0,
         host: HostId::Codex,
         surface: Surface::Cli,
-        session_id: "demo-aurora".to_string(),
+        session_id: session_id.to_string(),
         cwd: Some("/Users/you/Code/aurora".to_string()),
         title: Some("重构登录流程".to_string()),
         kind,
@@ -131,24 +131,29 @@ fn demo_event(kind: EventKind, payload: Value) -> NormalizedEvent {
     }
 }
 
-fn demo_has_session(core: &mut CoreState, now: i64) -> bool {
+fn demo_has_session(core: &CoreState, session_id: &str, now: i64) -> bool {
     core.snapshot(now)
         .sessions
         .iter()
-        .any(|session| session.id == "demo-aurora")
+        .any(|session| session.host == HostId::Codex && session.id == session_id)
 }
 
-fn demo_ensure(core: &mut CoreState, now: i64, working: bool) {
-    if !demo_has_session(core, now) {
+fn demo_ensure(core: &mut CoreState, session_id: &str, now: i64, working: bool) {
+    if !demo_has_session(core, session_id, now) {
         core.apply(
-            demo_event(EventKind::SessionStarted, json!({"message": "会话已开始"}))
-                .sanitized(now, || "demo".into()),
+            demo_event(
+                session_id,
+                EventKind::SessionStarted,
+                json!({"message": "会话已开始"}),
+            )
+            .sanitized(now, || "demo".into()),
             now,
         );
     }
     if working {
         core.apply(
             demo_event(
+                session_id,
                 EventKind::PromptSubmitted,
                 json!({"message": "帮我重构登录流程，并补上测试"}),
             )
@@ -157,6 +162,7 @@ fn demo_ensure(core: &mut CoreState, now: i64, working: bool) {
         );
         core.apply(
             demo_event(
+                session_id,
                 EventKind::ActivityStarted,
                 json!({"label": "正在阅读 src/auth/session.ts"}),
             )
@@ -169,19 +175,19 @@ fn demo_ensure(core: &mut CoreState, now: i64, working: bool) {
 fn run_demo(state: &AppState, kind: &str) -> Result<(), String> {
     let mut core = state.core.lock().unwrap();
     let now = now_ms();
+    let session_id = &state.demo_session_id;
     match kind {
         "reset" => {
-            *core = CoreState::new();
-            state.pending_replies.lock().unwrap().clear();
-            *state.demo_prompt.lock().unwrap() = None;
+            core.remove_observed_session(HostId::Codex, session_id);
         }
         "prompt" | "session" => {
-            demo_ensure(&mut core, now, true);
+            demo_ensure(&mut core, session_id, now, true);
         }
         "progress" => {
-            demo_ensure(&mut core, now, true);
+            demo_ensure(&mut core, session_id, now, true);
             core.apply(
                 demo_event(
+                    session_id,
                     EventKind::ProgressUpdated,
                     json!({"progress": 0.64, "label": "正在修改 auth/session.ts 与中间件"}),
                 )
@@ -190,9 +196,10 @@ fn run_demo(state: &AppState, kind: &str) -> Result<(), String> {
             );
         }
         "question" => {
-            demo_ensure(&mut core, now, true);
+            demo_ensure(&mut core, session_id, now, true);
             core.apply(
                 demo_event(
+                    session_id,
                     EventKind::QuestionRequested,
                     json!({
                         "question": "登录态要用哪种方案？",
@@ -209,9 +216,10 @@ fn run_demo(state: &AppState, kind: &str) -> Result<(), String> {
             );
         }
         "permission" => {
-            demo_ensure(&mut core, now, true);
+            demo_ensure(&mut core, session_id, now, true);
             core.apply(
                 demo_event(
+                    session_id,
                     EventKind::PermissionRequested,
                     json!({
                         "tool": "Bash",
@@ -227,9 +235,10 @@ fn run_demo(state: &AppState, kind: &str) -> Result<(), String> {
             );
         }
         "complete" => {
-            demo_ensure(&mut core, now, false);
+            demo_ensure(&mut core, session_id, now, false);
             core.apply(
                 demo_event(
+                    session_id,
                     EventKind::TurnCompleted,
                     json!({"message": "登录流程重构完成，12 项测试通过"}),
                 )
@@ -238,9 +247,10 @@ fn run_demo(state: &AppState, kind: &str) -> Result<(), String> {
             );
         }
         "fail" => {
-            demo_ensure(&mut core, now, false);
+            demo_ensure(&mut core, session_id, now, false);
             core.apply(
                 demo_event(
+                    session_id,
                     EventKind::TurnFailed,
                     json!({"message": "类型检查失败：session.ts:42"}),
                 )
@@ -250,14 +260,15 @@ fn run_demo(state: &AppState, kind: &str) -> Result<(), String> {
         }
         other => return Err(format!("未知演示类型：{other}")),
     }
-    if matches!(kind, "question" | "permission") {
-        *state.demo_prompt.lock().unwrap() = core
-            .snapshot(now)
+    *state.demo_prompt.lock().unwrap() = if matches!(kind, "question" | "permission") {
+        core.snapshot(now)
             .sessions
             .into_iter()
-            .find(|session| session.host == HostId::Codex && session.id == "demo-aurora")
-            .and_then(|session| session.pending.map(|prompt| prompt.event_id));
-    }
+            .find(|session| session.host == HostId::Codex && session.id == *session_id)
+            .and_then(|session| session.pending.map(|prompt| prompt.event_id))
+    } else {
+        None
+    };
     drop(core);
     state.publish();
     Ok(())
@@ -938,6 +949,7 @@ pub fn run() {
                 pending_replies: state::PendingReplies::default(),
                 host_activity: Mutex::default(),
                 demo_prompt: Mutex::default(),
+                demo_session_id: format!("demo-{}", uuid::Uuid::new_v4()),
                 board_handoff: Mutex::default(),
             });
             app.manage(state.clone());

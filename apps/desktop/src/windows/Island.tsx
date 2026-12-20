@@ -621,7 +621,7 @@ export function Island() {
               <SettingsIcon />
               设置
             </button>
-            {active?.id === "demo-aurora" && active.host === "codex" && (
+            {active && active.id === snapshot.demoSessionId && active.host === "codex" && (
               <button
                 type="button"
                 className="ghost-btn"

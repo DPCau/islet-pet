@@ -155,6 +155,7 @@ export interface AppSnapshot {
 /** The desktop IPC routes share one capture order within the app process. */
 export interface WindowSnapshot extends AppSnapshot {
   captureSequence: number;
+  demoSessionId?: string;
   replyablePrompts?: string[];
   islandStatus?: IslandStatus;
 }

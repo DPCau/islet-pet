@@ -648,6 +648,7 @@ mod tests {
             pending_replies: PendingReplies::default(),
             host_activity: Mutex::default(),
             demo_prompt: Mutex::default(),
+            demo_session_id: format!("demo-{}", uuid::Uuid::new_v4()),
             board_handoff: Mutex::default(),
         })
     }
@@ -721,6 +722,80 @@ mod tests {
         .await
         .unwrap();
         (status, body)
+    }
+
+    #[tokio::test]
+    async fn resetting_preview_preserves_host_requests_unread_and_deduplication() {
+        let state = test_state();
+        let legacy: NormalizedEvent = serde_json::from_value(json!({
+            "id": "real-question", "host": "codex", "sessionId": "demo-aurora",
+            "kind": "question.requested", "payload": {"question": "真实任务继续吗？"}
+        }))
+        .unwrap();
+        let (_, receiver) =
+            apply_ingress_event(&state.core, &state.pending_replies, legacy.clone(), true);
+        let mut receiver = receiver.unwrap();
+        assert_eq!(
+            create(&state, "real-structured").await.0,
+            StatusCode::ACCEPTED
+        );
+        let before = state.capture(false).snapshot;
+        assert_eq!(before.unread, 2);
+
+        crate::run_demo(&state, "question").unwrap();
+        let demo = state.capture(false);
+        assert_eq!(demo.snapshot.sessions.len(), before.sessions.len() + 1);
+        assert_eq!(demo.snapshot.unread, before.unread + 1);
+        let demo_id = demo.demo_session_id.unwrap();
+        let demo_pending = demo
+            .snapshot
+            .sessions
+            .iter()
+            .find(|s| s.id == demo_id)
+            .unwrap()
+            .pending
+            .as_ref()
+            .unwrap();
+        assert!(demo.replyable_prompts.contains(&demo_pending.event_id));
+
+        crate::run_demo(&state, "reset").unwrap();
+        let after = state.capture(false);
+        assert_eq!(after.snapshot.revision, demo.snapshot.revision + 1);
+        assert_eq!(after.snapshot.unread, before.unread);
+        assert_eq!(
+            serde_json::to_value(&after.snapshot.sessions).unwrap(),
+            serde_json::to_value(&before.sessions).unwrap()
+        );
+        assert_eq!(
+            serde_json::to_value(&after.snapshot.interactions).unwrap(),
+            serde_json::to_value(&before.interactions).unwrap()
+        );
+        assert_eq!(
+            serde_json::to_value(&after.snapshot.recent).unwrap(),
+            serde_json::to_value(&before.recent).unwrap()
+        );
+        assert_eq!(after.replyable_prompts, vec!["real-question"]);
+        assert_eq!(
+            receiver.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+        );
+        assert_eq!(
+            apply_ingress_event(&state.core, &state.pending_replies, legacy, true).0,
+            islet_core::ApplyOutcome::Duplicate
+        );
+        let answer = json!({"answer": "继续"});
+        assert!(resolve_pending(&state, "real-question", answer.clone()));
+        assert_eq!(receiver.try_recv().unwrap(), answer);
+
+        crate::run_demo(&state, "complete").unwrap();
+        crate::run_demo(&state, "reset").unwrap();
+        assert_eq!(state.capture(false).snapshot.unread, before.unread);
+        assert!(state
+            .core
+            .lock()
+            .unwrap()
+            .interaction("real-structured")
+            .is_some());
     }
 
     #[tokio::test]

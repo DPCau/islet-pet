@@ -805,7 +805,7 @@ pub struct CoreState {
     seen_order: VecDeque<String>,
     revision: u64,
     celebration: Option<Celebration>,
-    unread: u32,
+    unread: HashMap<String, u32>,
 }
 
 impl Default for CoreState {
@@ -824,7 +824,7 @@ impl CoreState {
             seen_order: VecDeque::new(),
             revision: 0,
             celebration: None,
-            unread: 0,
+            unread: HashMap::new(),
         }
     }
 
@@ -951,7 +951,8 @@ impl CoreState {
                     session.pending = Some(p);
                     session.status = SessionStatus::WaitingInput;
                     session.message = Some("等待你的回答".to_string());
-                    self.unread = self.unread.saturating_add(1);
+                    let count = self.unread.entry(key.clone()).or_default();
+                    *count = count.saturating_add(1);
                 }
             }
             EventKind::PermissionRequested => {
@@ -959,7 +960,8 @@ impl CoreState {
                     session.pending = Some(p);
                     session.status = SessionStatus::WaitingPermission;
                     session.message = Some("等待你的授权".to_string());
-                    self.unread = self.unread.saturating_add(1);
+                    let count = self.unread.entry(key.clone()).or_default();
+                    *count = count.saturating_add(1);
                 }
             }
             EventKind::TurnCompleted => {
@@ -977,7 +979,8 @@ impl CoreState {
                     });
                 }
                 if previous_status != Some(SessionStatus::Idle) {
-                    self.unread = self.unread.saturating_add(1);
+                    let count = self.unread.entry(key.clone()).or_default();
+                    *count = count.saturating_add(1);
                 }
             }
             EventKind::TurnCancelled => {
@@ -992,7 +995,8 @@ impl CoreState {
                 session.activity = None;
                 session.status = SessionStatus::Failed;
                 session.message = summary.clone().or(Some("任务失败".to_string()));
-                self.unread = self.unread.saturating_add(1);
+                let count = self.unread.entry(key).or_default();
+                *count = count.saturating_add(1);
             }
             EventKind::Notice => {
                 session.message = summary.clone();
@@ -1129,7 +1133,7 @@ impl CoreState {
             session.last_event_at = now_ms;
         } else {
             self.sessions.insert(
-                key,
+                key.clone(),
                 Session {
                     id: request.session_id.clone(),
                     host: request.host,
@@ -1164,7 +1168,8 @@ impl CoreState {
         };
         self.interactions
             .insert(request.id.clone(), interaction.clone());
-        self.unread = self.unread.saturating_add(1);
+        let count = self.unread.entry(key).or_default();
+        *count = count.saturating_add(1);
         self.revision += 1;
         (InteractionCreate::Created, Some(interaction))
     }
@@ -1368,16 +1373,47 @@ impl CoreState {
             active_session_id,
             recent: self.recent.iter().cloned().collect(),
             pet,
-            unread: self.unread,
+            unread: self.unread.values().copied().fold(0, u32::saturating_add),
             generated_at: now_ms,
         }
     }
 
     pub fn mark_read(&mut self) {
-        if self.unread != 0 {
-            self.unread = 0;
+        if !self.unread.is_empty() {
+            self.unread.clear();
             self.revision += 1;
         }
+    }
+
+    /// Remove a local, synthetic session without resetting other sessions,
+    /// their unread counts, the event deduplication history or host interactions.
+    /// The caller owns the session identifier; never remove a session with a
+    /// host-created interaction attached to it.
+    pub fn remove_observed_session(&mut self, host: HostId, session_id: &str) -> bool {
+        if self
+            .interactions
+            .values()
+            .any(|interaction| interaction.host == host && interaction.session_id == session_id)
+        {
+            return false;
+        }
+        let key = format!("{}::{}", host.as_str(), session_id);
+        let mut changed = self.sessions.remove(&key).is_some();
+        changed |= self.unread.remove(&key).is_some();
+        let previous = self.recent.len();
+        self.recent
+            .retain(|item| item.host != host || item.session_id != session_id);
+        changed |= previous != self.recent.len();
+        if self.celebration.as_ref().is_some_and(|celebration| {
+            celebration.host == host && celebration.session_id == session_id
+        }) {
+            self.celebration = None;
+            changed = true;
+        }
+        if changed {
+            self.revision += 1;
+        }
+        changed
     }
 
     fn pet_view(&self, active: Option<&Session>, now_ms: i64) -> PetView {

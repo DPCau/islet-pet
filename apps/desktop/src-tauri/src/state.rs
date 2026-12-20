@@ -32,6 +32,7 @@ pub struct AppState {
     pub pending_replies: PendingReplies,
     pub host_activity: Mutex<HashMap<islet_core::HostId, i64>>,
     pub(crate) demo_prompt: Mutex<Option<String>>,
+    pub(crate) demo_session_id: String,
     pub(crate) board_handoff: Mutex<Option<Value>>,
 }
 
@@ -48,6 +49,8 @@ pub struct WindowSnapshot {
     pub capture_sequence: u64,
     pub island_status: IslandStatus,
     pub replyable_prompts: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub demo_session_id: Option<String>,
     #[serde(flatten)]
     pub snapshot: AppSnapshot,
 }
@@ -67,6 +70,7 @@ impl WindowSnapshots {
         let snapshot = core.snapshot(now);
         WindowSnapshot {
             replyable_prompts: Vec::new(),
+            demo_session_id: None,
             capture_sequence: self.0.fetch_add(1, Ordering::Relaxed) + 1,
             island_status: IslandStatus::from(&snapshot),
             snapshot,
@@ -88,6 +92,7 @@ impl AppState {
 
     pub fn capture(&self, prune: bool) -> WindowSnapshot {
         let mut capture = self.window_snapshots.capture(&self.core, prune);
+        capture.demo_session_id = Some(self.demo_session_id.clone());
         let replies = self.pending_replies.lock().unwrap();
         let demo = self.demo_prompt.lock().unwrap();
         capture.replyable_prompts = capture

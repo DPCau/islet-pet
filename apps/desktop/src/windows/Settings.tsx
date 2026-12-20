@@ -38,7 +38,7 @@ import {
   WrenchIcon,
 } from "../components/Icons";
 
-type Tab = "general" | "hosts" | "pets" | "devices" | "about";
+type Tab = "general" | "hosts" | "pets" | "devices" | "preview" | "about";
 type Toast = { kind: "ok" | "error"; text: string };
 
 const systemDark = window.matchMedia("(prefers-color-scheme: dark)");
@@ -68,6 +68,7 @@ const NAV: Array<{ id: Tab; label: string; icon: React.ReactNode }> = [
   { id: "hosts", label: "接入", icon: <WrenchIcon /> },
   { id: "pets", label: "桌宠", icon: <PawIcon /> },
   { id: "devices", label: "设备", icon: <BluetoothIcon /> },
+  { id: "preview", label: "效果预览", icon: <SparkleIcon /> },
   { id: "about", label: "关于", icon: <InfoIcon /> },
 ];
 
@@ -636,11 +637,27 @@ export function Settings() {
                 )}
               </div>
             </div>
+          </>
+        )}
 
+        {tab === "preview" && (
+          <>
+            <div className="page-head">
+              <div>
+                <div className="page-title">效果预览</div>
+                <div className="page-sub">无需接入 AI 宿主，即可体验灵动岛和桌宠的不同状态。</div>
+              </div>
+            </div>
             <div className="section">
-              <div className="section-label">演示</div>
+              <div className="section-label">任务状态演示</div>
               <div className="panel">
-                <div className="row" style={{ flexWrap: "wrap", gap: 7 }}>
+                <div className="row">
+                  <div className="row-main">
+                    <div className="row-title">模拟任务进度与交互</div>
+                    <div className="row-desc">点击下方任一按钮，观察屏幕顶部的灵动岛和桌宠。展开灵动岛可查看详情、回答提问或处理模拟授权。</div>
+                  </div>
+                </div>
+                <div className="row" style={{ flexWrap: "wrap", justifyContent: "flex-start", gap: 7 }}>
                   <button type="button" className="btn primary" onClick={() => void demo("prompt")}>
                     <PlayIcon /> 开始一个任务
                   </button>
@@ -659,14 +676,15 @@ export function Settings() {
                   <button type="button" className="btn" onClick={() => void demo("fail")}>
                     <AlertIcon /> 失败
                   </button>
-                  <button type="button" className="btn" onClick={() => void demo("reset")}>
-                    重置演示
-                  </button>
                 </div>
                 <div className="row">
-                  <div className="row-desc" style={{ marginTop: 0 }}>
-                    演示事件以 Codex CLI 的名义发送，不会触碰任何真实宿主。
+                  <div className="row-main">
+                    <div className="row-title">重置演示</div>
+                    <div className="row-desc">只清理本地模拟的 Codex CLI 会话，不会清除真实任务或待处理请求。</div>
                   </div>
+                  <button type="button" className="btn" onClick={() => void demo("reset")}>
+                    <RefreshIcon /> 重置演示
+                  </button>
                 </div>
               </div>
             </div>
