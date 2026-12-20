@@ -998,57 +998,90 @@ static lv_obj_t *header_button(lv_obj_t *screen)
     return button;
 }
 
+static islet_present_layout_t lakeside_layout(void)
+{
+    return islet_present_layout(is_landscape() ? ISLET_PRESENT_LANDSCAPE : ISLET_PRESENT_PORTRAIT);
+}
+
+static void style_lakeside_screen(lv_obj_t *screen, const islet_present_layout_t *layout,
+                                  const islet_present_palette_t *palette)
+{
+    style_screen(screen);
+    lv_obj_set_style_bg_color(screen, lv_color_hex(palette->background), 0);
+    lv_obj_set_style_bg_grad_color(screen, lv_color_hex(0x214662), 0);
+    lv_obj_set_style_bg_grad_dir(screen, LV_GRAD_DIR_VER, 0);
+    const int center = layout->pet_x + layout->pet_w / 2;
+    for (int i = 0; i < 3; ++i) {
+        const int width = 94 + i * 46;
+        lv_obj_t *ripple = create_panel(screen, center - width / 2,
+                                       layout->water_y + 16 + i * 6,
+                                       width, 2, palette->accent, palette->accent, 1);
+        lv_obj_set_style_border_width(ripple, 0, 0);
+        lv_obj_set_style_bg_opa(ripple, LV_OPA_20, 0);
+    }
+}
+
 static void create_bluetooth_screen(void)
 {
-    const int width = s_ui.screen_w;
-    const int y = is_landscape() ? 80 : 165;
+    const islet_present_layout_t layout = lakeside_layout();
+    const islet_present_palette_t palette = islet_present_palette(ISLET_PRESENT_DARK);
     s_ui.bluetooth_screen = lv_obj_create(NULL);
-    style_screen(s_ui.bluetooth_screen);
-    lv_obj_t *title = create_label(s_ui.bluetooth_screen, "蓝牙连接", &lv_font_islet_sc_28, COLOR_TEXT, LV_TEXT_ALIGN_LEFT);
-    lv_obj_set_pos(title, 22, 17);
-    header_button(s_ui.bluetooth_screen);
-    lv_obj_t *card = create_panel(s_ui.bluetooth_screen, (width-400)/2, y, 400, 310,
-                                  COLOR_PANEL, COLOR_PANEL_EDGE, 24);
-    s_ui.bluetooth_status = create_label(card, "正在启动蓝牙…", &lv_font_islet_sc_20, COLOR_MUTED, LV_TEXT_ALIGN_CENTER);
-    lv_obj_set_pos(s_ui.bluetooth_status, 12, 28);
-    lv_obj_set_width(s_ui.bluetooth_status, 376);
-    s_ui.bluetooth_code = create_label(card, "", &lv_font_islet_sc_28, COLOR_TEXT, LV_TEXT_ALIGN_CENTER);
-    lv_obj_set_pos(s_ui.bluetooth_code, 12, 80);
-    lv_obj_set_width(s_ui.bluetooth_code, 376);
-    const char *toggle = s_ui.bluetooth_on ? "关闭蓝牙" : "开启蓝牙";
-    lv_obj_t *button = create_button(card, toggle, 24, 230, 352, 52, COLOR_PANEL, COLOR_PANEL_EDGE, 14, NULL);
-    lv_obj_add_event_cb(button, bluetooth_toggle_event, LV_EVENT_CLICKED, NULL);
-    s_ui.bluetooth_action = create_button(card, "进入配对", 24, 158, 352, 54,
-                                           COLOR_BUTTON, COLOR_BUTTON_EDGE, 14, NULL);
+    lv_obj_t *screen = s_ui.bluetooth_screen;
+    style_lakeside_screen(screen, &layout, &palette);
+
+    const int center = layout.pet_x + layout.pet_w / 2;
+    const int moon_y = layout.pet_y + layout.pet_h / 2;
+    lv_obj_t *halo = create_panel(screen, center - 55, moon_y - 55, 110, 110,
+                                 palette.accent, palette.accent, LV_RADIUS_CIRCLE);
+    lv_obj_set_style_border_width(halo, 0, 0);
+    lv_obj_set_style_bg_opa(halo, LV_OPA_10, 0);
+    lv_obj_t *moon = create_panel(screen, center - 32, moon_y - 32, 64, 64,
+                                 0xCFE4FC, palette.accent, LV_RADIUS_CIRCLE);
+    lv_obj_set_style_border_width(moon, 0, 0);
+    lv_obj_t *brand = create_label(screen, "Islet Pet", &lv_font_islet_sc_20, palette.accent, LV_TEXT_ALIGN_LEFT);
+    lv_obj_set_pos(brand, 22, 23);
+    lv_obj_set_height(header_button(screen), layout.touch_min);
+
+    const int x = layout.status_x, y = layout.status_y, w = s_ui.screen_w - x - 24;
+    lv_obj_t *title = create_label(screen, "蓝牙连接", &lv_font_islet_sc_28, palette.text, LV_TEXT_ALIGN_LEFT);
+    lv_obj_set_pos(title, x, y + 18);
+    s_ui.bluetooth_status = create_label(screen, "正在启动蓝牙…", &lv_font_islet_sc_20, palette.text, LV_TEXT_ALIGN_LEFT);
+    lv_obj_set_pos(s_ui.bluetooth_status, x, y + 66);
+    lv_obj_set_width(s_ui.bluetooth_status, w);
+    s_ui.bluetooth_code = create_label(screen, "", &lv_font_islet_sc_28, palette.accent, LV_TEXT_ALIGN_LEFT);
+    lv_obj_set_pos(s_ui.bluetooth_code, x, y + 110);
+    lv_obj_set_width(s_ui.bluetooth_code, w);
+
+    lv_obj_t *actions = lv_obj_create(screen);
+    lv_obj_remove_style_all(actions);
+    lv_obj_remove_flag(actions, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_pos(actions, x, y + 172);
+    lv_obj_set_size(actions, w, layout.primary_height);
+    lv_obj_set_style_pad_column(actions, 12, 0);
+    lv_obj_set_flex_flow(actions, LV_FLEX_FLOW_ROW);
+    s_ui.bluetooth_action = create_button(actions, "进入配对", 0, 0, 1, layout.primary_height,
+                                          0x2259A7, palette.primary, 14, NULL);
     lv_obj_add_event_cb(s_ui.bluetooth_action, pairing_event, LV_EVENT_CLICKED, NULL);
-    s_ui.bluetooth_cancel = create_button(card, "取消确认", 208, 158, 168, 54,
-        COLOR_PANEL, COLOR_PANEL_EDGE, 14, NULL);
+    lv_obj_set_flex_grow(s_ui.bluetooth_action, 1);
+    s_ui.bluetooth_cancel = create_button(actions, "取消确认", 0, 0, 1, layout.primary_height,
+                                          COLOR_PANEL, COLOR_PANEL_EDGE, 14, NULL);
     lv_obj_add_event_cb(s_ui.bluetooth_cancel, cancel_pairing_event, LV_EVENT_CLICKED, NULL);
+    lv_obj_set_flex_grow(s_ui.bluetooth_cancel, 1);
     lv_obj_add_flag(s_ui.bluetooth_cancel, LV_OBJ_FLAG_HIDDEN);
+
+    const char *toggle = s_ui.bluetooth_on ? "关闭蓝牙" : "开启蓝牙";
+    lv_obj_t *button = create_button(screen, toggle, x, y + 252, w, layout.touch_min,
+                                      COLOR_PANEL, COLOR_PANEL_EDGE, 14, NULL);
+    lv_obj_add_event_cb(button, bluetooth_toggle_event, LV_EVENT_CLICKED, NULL);
 }
 
 static void create_home_screen(void)
 {
-    const bool wide = is_landscape();
-    const islet_present_layout_t layout = islet_present_layout(
-        wide ? ISLET_PRESENT_LANDSCAPE : ISLET_PRESENT_PORTRAIT);
+    const islet_present_layout_t layout = lakeside_layout();
     const islet_present_palette_t palette = islet_present_palette(ISLET_PRESENT_DARK);
     islet_present_init(&s_ui.home_state);
     s_ui.home_screen = lv_screen_active();
-    style_screen(s_ui.home_screen);
-    lv_obj_set_style_bg_color(s_ui.home_screen, lv_color_hex(palette.background), 0);
-    lv_obj_set_style_bg_grad_color(s_ui.home_screen, lv_color_hex(0x214662), 0);
-    lv_obj_set_style_bg_grad_dir(s_ui.home_screen, LV_GRAD_DIR_VER, 0);
-
-    const int pet_center = layout.pet_x + layout.pet_w / 2;
-    for (int i = 0; i < 3; ++i) {
-        const int ripple_w = 94 + i * 46;
-        lv_obj_t *ripple = create_panel(s_ui.home_screen, pet_center - ripple_w / 2,
-                                       layout.water_y + 16 + i * 6,
-                                       ripple_w, 2, palette.accent, palette.accent, 1);
-        lv_obj_set_style_border_width(ripple, 0, 0);
-        lv_obj_set_style_bg_opa(ripple, LV_OPA_20, 0);
-    }
+    style_lakeside_screen(s_ui.home_screen, &layout, &palette);
     s_ui.home_badge_label = create_label(s_ui.home_screen, "已连接", &lv_font_islet_sc_20, 0x96f6e0, LV_TEXT_ALIGN_LEFT);
     lv_obj_set_pos(s_ui.home_badge_label, 22, 23);
     s_ui.settings_button = header_button(s_ui.home_screen);
@@ -1292,10 +1325,8 @@ void islet_ui_set_link(islet_ui_link_t link, uint32_t passkey)
     lv_label_set_text(s_ui.connection_settings, status);
     lv_label_set_text(lv_obj_get_child(s_ui.bluetooth_action, 0), action);
     if (link == ISLET_UI_LINK_CONFIRM_DEVICE) {
-        lv_obj_set_width(s_ui.bluetooth_action, 168);
         lv_obj_remove_flag(s_ui.bluetooth_cancel, LV_OBJ_FLAG_HIDDEN);
     } else {
-        lv_obj_set_width(s_ui.bluetooth_action, 352);
         lv_obj_add_flag(s_ui.bluetooth_cancel, LV_OBJ_FLAG_HIDDEN);
     }
     lv_label_set_text(s_ui.bluetooth_code, "");
