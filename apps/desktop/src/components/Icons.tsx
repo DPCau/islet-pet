@@ -124,6 +124,16 @@ export function TerminalIcon({ className }: Props) {
   );
 }
 
+export function IslandIcon({ className }: Props) {
+  return (
+    <svg {...base} className={className}>
+      <rect x="2.5" y="7" width="19" height="10" rx="5" />
+      <path d="M6 12h3" />
+      <circle cx="17" cy="12" r="1" fill="currentColor" stroke="none" />
+    </svg>
+  );
+}
+
 export function PawIcon({ className }: Props) {
   return (
     <svg {...base} className={className}>

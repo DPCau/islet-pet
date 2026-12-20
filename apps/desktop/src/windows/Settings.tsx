@@ -31,6 +31,7 @@ import {
   PlayIcon,
   RefreshIcon,
   IsletMark,
+  IslandIcon,
   ShieldIcon,
   SlidersIcon,
   SparkleIcon,
@@ -38,7 +39,7 @@ import {
   WrenchIcon,
 } from "../components/Icons";
 
-type Tab = "general" | "hosts" | "pets" | "devices" | "preview" | "about";
+type Tab = "general" | "island" | "pets" | "hosts" | "devices" | "preview" | "about";
 type Toast = { kind: "ok" | "error"; text: string };
 
 const systemDark = window.matchMedia("(prefers-color-scheme: dark)");
@@ -65,8 +66,9 @@ const SURFACE_LABEL: Record<string, string> = {
 
 const NAV: Array<{ id: Tab; label: string; icon: React.ReactNode }> = [
   { id: "general", label: "通用", icon: <SlidersIcon /> },
-  { id: "hosts", label: "接入", icon: <WrenchIcon /> },
+  { id: "island", label: "灵动岛", icon: <IslandIcon /> },
   { id: "pets", label: "桌宠", icon: <PawIcon /> },
+  { id: "hosts", label: "接入", icon: <WrenchIcon /> },
   { id: "devices", label: "设备", icon: <BluetoothIcon /> },
   { id: "preview", label: "效果预览", icon: <SparkleIcon /> },
   { id: "about", label: "关于", icon: <InfoIcon /> },
@@ -162,7 +164,7 @@ function IslandDisplayControls({ settings, ready, onError }: {
 
   return (
     <div className="section island-display-settings">
-      <div className="section-label">灵动岛 · 显示器</div>
+      <div className="section-label">显示器</div>
       <div className="panel">
         <div className="row">
           <label className="row-title" htmlFor="island-display">显示器</label>
@@ -426,64 +428,6 @@ export function Settings() {
               onChange={(appearance) => void update({ appearance })} />
 
             <div className="section">
-              <div className="section-label">桌面显示</div>
-              <div className="panel">
-                <div className="row">
-                  <div className="row-main">
-                    <div className="row-title">灵动岛</div>
-                    <div className="row-desc">在屏幕顶部显示任务进度、提问与审批。</div>
-                  </div>
-                  <Toggle
-                    checked={settings.islandEnabled}
-                    onChange={(value) => void update({ islandEnabled: value })}
-                    label="显示灵动岛"
-                  />
-                </div>
-                {native && <div className="row">
-                  <div className="row-main">
-                    <div className="row-title">空闲时隐藏灵动岛</div>
-                    <div className="row-desc">收到新任务或提醒时自动出现。</div>
-                  </div>
-                  <Toggle checked={settings.islandIdleHidden ?? false} label="空闲时隐藏灵动岛"
-                    onChange={(value) => void update({ islandIdleHidden: value })} />
-                </div>}
-                {native && <div className="row island-display-settings">
-                  <div className="row-main">
-                    <label className="row-title" htmlFor="island-dismiss-mode">详情收起方式</label>
-                    <div className="row-desc">固定展开后生效；悬停预览时移开鼠标仍会自动收起。</div>
-                  </div>
-                  <select id="island-dismiss-mode" value={settings.islandDismissMode} disabled={!ready}
-                    onChange={(event) => void update({ islandDismissMode: event.target.value as IslandDismissMode })}>
-                    <option value="outsideClick">点击其他区域</option>
-                    <option value="button">点击收起按钮</option>
-                  </select>
-                </div>}
-                <div className="row">
-                  <div className="row-main">
-                    <div className="row-title">桌宠</div>
-                    <div className="row-desc">跟随任务状态变化。拖动可调整位置，双击打开设置。</div>
-                  </div>
-                  <Toggle
-                    checked={settings.petEnabled}
-                    onChange={(value) => void update({ petEnabled: value })}
-                    label="显示桌宠"
-                  />
-                </div>
-                <div className="row">
-                  <div className="row-main">
-                    <div className="row-title">减少动态效果</div>
-                    <div className="row-desc">减小桌宠的动作幅度。</div>
-                  </div>
-                  <Toggle
-                    checked={settings.reducedMotion}
-                    onChange={(value) => void update({ reducedMotion: value })}
-                    label="减少动态效果"
-                  />
-                </div>
-              </div>
-            </div>
-
-            <div className="section">
               <div className="section-label">应用入口</div>
               <div className="panel">
                 <div className="row">
@@ -504,141 +448,132 @@ export function Settings() {
                 </div>
               </div>
             </div>
-
-            <div className="section island-display-settings">
-              <div className="section-label">灵动岛 · 状态展示</div>
-              <div className="panel">
-                <div className="row">
-                  <div className="row-main row-title">显示 Agent 图标</div>
-                  <Toggle label="显示 Agent 图标" checked={settings.islandShowAgentIcons}
-                    onChange={(islandShowAgentIcons) => void update({ islandShowAgentIcons })} />
-                </div>
-                <div className="row">
-                  <fieldset className="island-icon-platforms" disabled={!ready || !settings.islandShowAgentIcons}>
-                    <legend className="row-title">显示平台</legend>
-                    {HOST_IDS.map((host) => (
-                      <label key={host}>
-                        <input type="checkbox" checked={settings.islandIconHosts.includes(host)}
-                          onChange={(event) => {
-                            const hosts = settings.islandIconHosts;
-                            const islandIconHosts = event.target.checked ? [...hosts, host] : hosts.filter((item) => item !== host);
-                            void update({ islandIconHosts });
-                          }} />
-                        {host === "generic" ? "通用 Agent" : HOST_LABEL[host]}
-                      </label>
-                    ))}
-                  </fieldset>
-                </div>
-                <label className="row">
-                  <span className="row-main">
-                    <span className="row-title">状态轮换间隔</span>
-                    <span className="row-desc">{settings.islandRotationSeconds} 秒</span>
-                  </span>
-                  <input type="range" min={2} max={30} step={1} disabled={!ready}
-                    value={settings.islandRotationSeconds}
-                    onChange={(event) => void update({ islandRotationSeconds: Number(event.target.value) })} />
-                </label>
-              </div>
-            </div>
-
-            {native && <div className="section">
-              <div className="section-label">灵动岛动效</div>
-              <div className="panel island-display-settings">
-                <div className="row">
-                  <label className="row-main row-title" htmlFor="island-motion">动画效果</label>
-                  <select id="island-motion" value={settings.islandMotion} disabled={!ready}
-                    onChange={(event) => void update({ islandMotion: event.target.value as IslandMotion })}>
-                    <option value="spring">轻弹</option>
-                    <option value="reduced">减弱</option>
-                    <option value="off">关闭</option>
-                  </select>
-                </div>
-                <div className="row">
-                  <div className="row-main row-title">跟随系统减弱动态效果</div>
-                  <Toggle label="跟随系统减弱动态效果" checked={settings.islandFollowSystemMotion}
-                    onChange={(value) => void update({ islandFollowSystemMotion: value })} />
-                </div>
-                <div className="row">
-                  <div className="row-main row-title">低电量模式下关闭动画</div>
-                  <Toggle label="低电量模式下关闭动画" checked={settings.islandDisableMotionOnLowPower}
-                    onChange={(value) => void update({ islandDisableMotionOnLowPower: value })} />
-                </div>
-              </div>
-            </div>}
-
-            <div className="section">
-              <div className="section-label">大小与位置</div>
-              <div className="panel">
-                <div className="row">
-                  <div className="row-main">
-                    <div className="row-title">桌宠大小</div>
-                    <div className="row-desc">当前 {Math.round(settings.petScale * 100)}%</div>
-                  </div>
-                  <input
-                    type="range"
-                    min={0.7}
-                    max={1.2}
-                    step={0.05}
-                    value={settings.petScale}
-                    onChange={(event) => void update({ petScale: Number(event.target.value) })}
-                    aria-label="桌宠大小"
-                  />
-                </div>
-                {!native && <div className="row">
-                  <div className="row-main">
-                    <div className="row-title">灵动岛距顶部</div>
-                    <div className="row-desc">当前设置 {Math.round(settings.islandTopOffset)} px</div>
-                  </div>
-                  <input
-                    type="range"
-                    min={0}
-                    max={120}
-                    step={2}
-                    value={settings.islandTopOffset}
-                    onChange={(event) => void update({ islandTopOffset: Number(event.target.value) })}
-                    aria-label="灵动岛距顶部"
-                  />
-                </div>}
-              </div>
-            </div>
-
-            {native && <IslandDisplayControls settings={settings} ready={ready} onError={islandError} />}
-
-            <div className="section">
-              <div className="section-label">本地入口 · 通用 HTTP</div>
-              <div className="panel" style={{ padding: 14 }}>
-                <div className="row-desc" style={{ marginTop: 0, marginBottom: 9 }}>
-                  只监听回环地址，写入事件需要 Bearer token。任何脚本或宿主都能通过它把状态送给灵动岛。
-                </div>
-                <div className="ingress-box">
-                  <code>{baseUrl}/v1/events</code>
-                  <button type="button" className="copy-btn" onClick={() => void copy(baseUrl)}>
-                    复制地址
-                  </button>
-                </div>
-                <div className="ingress-box" style={{ marginTop: 7 }}>
-                  <code>
-                    {runtime
-                      ? `Bearer ${runtime.token.slice(0, 8)}…${runtime.token.slice(-6)}`
-                      : "Bearer …"}
-                  </code>
-                  <button
-                    type="button"
-                    className="copy-btn"
-                    onClick={() => runtime && void copy(runtime.token)}
-                  >
-                    复制 token
-                  </button>
-                </div>
-                {runtime && (
-                  <div className="host-path" style={{ whiteSpace: "normal" }}>
-                    运行时信息：{runtime.dataDir}/runtime/ingress.json（权限 0600）
-                  </div>
-                )}
-              </div>
-            </div>
           </>
         )}
+
+        {/* Keep the display selector and its queued edits alive when switching tabs. */}
+        <div hidden={tab !== "island"}>
+          <div className="page-head"><div className="page-title">灵动岛</div></div>
+          <div className="section">
+            <div className="section-label">显示与交互</div>
+            <div className="panel">
+              <div className="row">
+                <div className="row-main">
+                  <div className="row-title">显示灵动岛</div>
+                  <div className="row-desc">在屏幕顶部显示任务进度、提问与审批。</div>
+                </div>
+                <Toggle
+                  checked={settings.islandEnabled}
+                  onChange={(value) => void update({ islandEnabled: value })}
+                  label="显示灵动岛"
+                />
+              </div>
+              {native && <div className="row">
+                <div className="row-main">
+                  <div className="row-title">空闲时隐藏灵动岛</div>
+                  <div className="row-desc">收到新任务或提醒时自动出现。</div>
+                </div>
+                <Toggle checked={settings.islandIdleHidden ?? false} label="空闲时隐藏灵动岛"
+                  onChange={(value) => void update({ islandIdleHidden: value })} />
+              </div>}
+              {native && <div className="row island-display-settings">
+                <div className="row-main">
+                  <label className="row-title" htmlFor="island-dismiss-mode">详情收起方式</label>
+                  <div className="row-desc">固定展开后生效；悬停预览时移开鼠标仍会自动收起。</div>
+                </div>
+                <select id="island-dismiss-mode" value={settings.islandDismissMode} disabled={!ready}
+                  onChange={(event) => void update({ islandDismissMode: event.target.value as IslandDismissMode })}>
+                  <option value="outsideClick">点击其他区域</option>
+                  <option value="button">点击收起按钮</option>
+                </select>
+              </div>}
+            </div>
+          </div>
+
+          <div className="section island-display-settings">
+            <div className="section-label">状态展示</div>
+            <div className="panel">
+              <div className="row">
+                <div className="row-main row-title">显示 Agent 图标</div>
+                <Toggle label="显示 Agent 图标" checked={settings.islandShowAgentIcons}
+                  onChange={(islandShowAgentIcons) => void update({ islandShowAgentIcons })} />
+              </div>
+              <div className="row">
+                <fieldset className="island-icon-platforms" disabled={!ready || !settings.islandShowAgentIcons}>
+                  <legend className="row-title">显示平台</legend>
+                  {HOST_IDS.map((host) => (
+                    <label key={host}>
+                      <input type="checkbox" checked={settings.islandIconHosts.includes(host)}
+                        onChange={(event) => {
+                          const hosts = settings.islandIconHosts;
+                          const islandIconHosts = event.target.checked ? [...hosts, host] : hosts.filter((item) => item !== host);
+                          void update({ islandIconHosts });
+                        }} />
+                      {host === "generic" ? "通用 Agent" : HOST_LABEL[host]}
+                    </label>
+                  ))}
+                </fieldset>
+              </div>
+              <label className="row">
+                <span className="row-main">
+                  <span className="row-title">状态轮换间隔</span>
+                  <span className="row-desc">{settings.islandRotationSeconds} 秒</span>
+                </span>
+                <input type="range" min={2} max={30} step={1} disabled={!ready}
+                  value={settings.islandRotationSeconds}
+                  onChange={(event) => void update({ islandRotationSeconds: Number(event.target.value) })} />
+              </label>
+            </div>
+          </div>
+
+          {native && <div className="section">
+            <div className="section-label">动画效果</div>
+            <div className="panel island-display-settings">
+              <div className="row">
+                <label className="row-main row-title" htmlFor="island-motion">动画效果</label>
+                <select id="island-motion" value={settings.islandMotion} disabled={!ready}
+                  onChange={(event) => void update({ islandMotion: event.target.value as IslandMotion })}>
+                  <option value="spring">轻弹</option>
+                  <option value="reduced">减弱</option>
+                  <option value="off">关闭</option>
+                </select>
+              </div>
+              <div className="row">
+                <div className="row-main row-title">跟随系统减弱动态效果</div>
+                <Toggle label="跟随系统减弱动态效果" checked={settings.islandFollowSystemMotion}
+                  onChange={(value) => void update({ islandFollowSystemMotion: value })} />
+              </div>
+              <div className="row">
+                <div className="row-main row-title">低电量模式下关闭动画</div>
+                <Toggle label="低电量模式下关闭动画" checked={settings.islandDisableMotionOnLowPower}
+                  onChange={(value) => void update({ islandDisableMotionOnLowPower: value })} />
+              </div>
+            </div>
+          </div>}
+
+          {!native && <div className="section">
+            <div className="section-label">大小与位置</div>
+            <div className="panel">
+              <div className="row">
+                <div className="row-main">
+                  <div className="row-title">灵动岛距顶部</div>
+                  <div className="row-desc">当前设置 {Math.round(settings.islandTopOffset)} px</div>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={120}
+                  step={2}
+                  value={settings.islandTopOffset}
+                  onChange={(event) => void update({ islandTopOffset: Number(event.target.value) })}
+                  aria-label="灵动岛距顶部"
+                />
+              </div>
+            </div>
+          </div>}
+
+          {native && <IslandDisplayControls settings={settings} ready={ready} onError={islandError} />}
+        </div>
 
         {tab === "preview" && (
           <>
@@ -695,9 +630,9 @@ export function Settings() {
           <>
             <div className="page-head">
               <div>
-                <div className="page-title">接入 AI 宿主</div>
+                <div className="page-title">接入</div>
                 <div className="page-sub">
-                  勾选宿主开启提醒，再按需开启逐次交互。改动前自动备份已有配置。
+                  接入 AI 宿主或通用 HTTP / CLI。勾选宿主开启提醒，再按需开启逐次交互。改动前自动备份已有配置。
                 </div>
               </div>
               <div className="page-actions">
@@ -843,6 +778,45 @@ export function Settings() {
               <div className="panel">
                 <div className="row">
                   <div className="row-main">
+                    <div className="row-desc" style={{ marginTop: 0, marginBottom: 9 }}>
+                      只监听回环地址，写入事件需要 Bearer token。任何脚本或宿主都能通过它把状态送给灵动岛。
+                    </div>
+                    <div className="ingress-box">
+                      <code>{baseUrl}</code>
+                      <button type="button" className="copy-btn" onClick={() => void copy(baseUrl)}>
+                        复制入口地址
+                      </button>
+                    </div>
+                    <div className="ingress-box" style={{ marginTop: 7 }}>
+                      <code>{baseUrl}/v1/events</code>
+                      <button type="button" className="copy-btn" onClick={() => void copy(baseUrl + "/v1/events")}>
+                        复制事件地址
+                      </button>
+                    </div>
+                    <div className="ingress-box" style={{ marginTop: 7 }}>
+                      <code>
+                        {runtime
+                          ? `Bearer ${runtime.token.slice(0, 8)}…${runtime.token.slice(-6)}`
+                          : "Bearer …"}
+                      </code>
+                      <button
+                        type="button"
+                        className="copy-btn"
+                        disabled={!runtime}
+                        onClick={() => runtime && void copy(runtime.token)}
+                      >
+                        复制 token
+                      </button>
+                    </div>
+                    {runtime && (
+                      <div className="host-path" style={{ whiteSpace: "normal" }}>
+                        运行时信息：{runtime.dataDir}/runtime/ingress.json（权限 0600）
+                      </div>
+                    )}
+                  </div>
+                </div>
+                <div className="row">
+                  <div className="row-main">
                     <div className="row-title">不需要宿主也能接入</div>
                     <div className="row-desc">
                       任何语言、任何 Agent 都可以 POST 到本地入口。完整事件类型见 docs/architecture.md。
@@ -851,6 +825,7 @@ export function Settings() {
                   <button
                     type="button"
                     className="btn"
+                    disabled={!runtime}
                     onClick={() => runtime && void copy(curlExample)}
                   >
                     <CopyIcon /> 复制 curl 示例
@@ -878,7 +853,7 @@ export function Settings() {
           <>
             <div className="page-head">
               <div>
-                <div className="page-title">桌宠图鉴</div>
+                <div className="page-title">桌宠</div>
                 <div className="page-sub">
                   选择陪你工作的伙伴。桌宠包保存在 Islet Pet 自己的数据目录中。
                 </div>
@@ -891,6 +866,49 @@ export function Settings() {
                 >
                   <FolderIcon /> 打开宠物目录
                 </button>
+              </div>
+            </div>
+
+            <div className="section">
+              <div className="section-label">显示与动效</div>
+              <div className="panel">
+                <div className="row">
+                  <div className="row-main">
+                    <div className="row-title">显示桌宠</div>
+                    <div className="row-desc">跟随任务状态变化。拖动可调整位置，双击打开设置。</div>
+                  </div>
+                  <Toggle
+                    checked={settings.petEnabled}
+                    onChange={(value) => void update({ petEnabled: value })}
+                    label="显示桌宠"
+                  />
+                </div>
+                <div className="row">
+                  <div className="row-main">
+                    <div className="row-title">桌宠大小</div>
+                    <div className="row-desc">当前 {Math.round(settings.petScale * 100)}%</div>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.7}
+                    max={1.2}
+                    step={0.05}
+                    value={settings.petScale}
+                    onChange={(event) => void update({ petScale: Number(event.target.value) })}
+                    aria-label="桌宠大小"
+                  />
+                </div>
+                <div className="row">
+                  <div className="row-main">
+                    <div className="row-title">减少动态效果</div>
+                    <div className="row-desc">减小桌宠及伴侣设备的动作幅度。</div>
+                  </div>
+                  <Toggle
+                    checked={settings.reducedMotion}
+                    onChange={(value) => void update({ reducedMotion: value })}
+                    label="减少动态效果"
+                  />
+                </div>
               </div>
             </div>
 
@@ -919,7 +937,7 @@ export function Settings() {
             </div>
 
             <div className="section">
-              <div className="section-label">可用伙伴 · {pets.length}</div>
+              <div className="section-label">桌宠图鉴 · {pets.length}</div>
               <div className="pets-grid">
                 {pets.map((pack) => {
                   const selected = settings.petId === pack.id;
@@ -932,7 +950,7 @@ export function Settings() {
                       onClick={() =>
                         void update(
                           { petId: pack.id },
-                          `已选择 ${pack.name}${settings.petEnabled ? "" : "。桌宠当前是隐藏的，去「通用」打开。"}`,
+                          `已选择 ${pack.name}${settings.petEnabled ? "" : "。桌宠当前是隐藏的，可在本页开启「显示桌宠」。"}`,
                         )
                       }
                       title={pack.description}
