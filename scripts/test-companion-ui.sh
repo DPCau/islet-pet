@@ -18,7 +18,8 @@ if [[ "${ISLET_TEST_UBSAN:-0}" == 1 ]]; then
   flags+=(-fsanitize=undefined -fno-sanitize-recover=all)
 fi
 "${CC:-cc}" "${flags[@]}" -I"$ui" -I"$lvgl" -I"$lvgl/src" -I"$build" -I"$firmware/main" \
-  "$ui/companion_test.c" "$firmware/main"/lv_font_islet_sc_{20,28}.c "$build/lib/liblvgl.a" -lz -o "$build/ui-test"
+  "$ui/companion_test.c" "$firmware/main/companion_presentation.c" \
+  "$firmware/main"/lv_font_islet_sc_{20,28}.c "$build/lib/liblvgl.a" -lz -o "$build/ui-test"
 for direction in landscape portrait; do
   "$build/ui-test" "$direction"
 done

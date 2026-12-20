@@ -22,6 +22,7 @@ pub struct AppState {
     pub devices: Mutex<DeviceManager>,
     pub device_discovery: DeviceDiscovery,
     pub device_link: DeviceLink,
+    pub(crate) device_firmware: crate::devices::firmware::FirmwareSimulation,
     pub(crate) device_trust: crate::devices::secure::TrustState,
     pub updates: crate::updates::UpdateService,
     pub settings: SettingsStore,

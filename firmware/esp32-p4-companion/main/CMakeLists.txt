@@ -3,7 +3,8 @@ idf_component_register(
         "main.c"
         "companion_content.c"
         "companion_tasks.c"
-
+        "companion_ota.c"
+        "companion_presentation.c"
         "companion_secure.c"
         "device_frames.c"
         "device_receiver.c"

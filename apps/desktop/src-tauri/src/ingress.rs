@@ -635,6 +635,7 @@ mod tests {
             device_discovery: crate::devices::DeviceDiscovery::default(),
             device_link: crate::devices::DeviceLink::default(),
             device_trust: Default::default(),
+            device_firmware: crate::devices::firmware::FirmwareSimulation::load(dir.path()),
             settings: SettingsStore::load(dir.path()),
             runtime: RuntimeInfo {
                 port: 0,

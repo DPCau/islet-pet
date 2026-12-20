@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import type { FirmwareAction, FirmwareStatus } from "./deviceFirmware";
 import type {
   BoardHandoff,
   DeviceDiscoveryView,
@@ -89,6 +90,9 @@ export const api = {
   confirmCompanion: (code: string) => invoke<void>("confirm_companion", { code }),
   forgetCompanion: () => invoke<void>("forget_companion"),
   deviceLink: () => invoke<DeviceLinkView>("get_device_link"),
+  deviceFirmwareStatus: () => invoke<FirmwareStatus>("device_firmware_status"),
+  deviceFirmwareAction: (action: FirmwareAction) =>
+    invoke<FirmwareStatus>("device_firmware_action", { action }),
   connectSelectedDevice: () =>
     invoke<DeviceLinkView>("connect_selected_device"),
   disconnectDevice: () => invoke<DeviceLinkView>("disconnect_device"),

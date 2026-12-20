@@ -2,6 +2,7 @@
 
 mod companion;
 mod connection;
+pub(crate) mod firmware;
 mod host_status;
 pub(crate) mod secure;
 pub(crate) mod tasks;

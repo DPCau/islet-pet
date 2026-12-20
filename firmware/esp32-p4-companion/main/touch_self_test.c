@@ -8,6 +8,7 @@
 #include "board.h"
 #include "ble_server.h"
 #include "companion_content.h"
+#include "companion_presentation.h"
 #include "companion_secure.h"
 #include "companion_tasks.h"
 #include "agent_icons.h"
@@ -69,6 +70,10 @@ typedef struct {
     islet_ui_link_t link;
     bool bluetooth_on, pairing, locked, reduced;
     unsigned mood;
+    islet_present_input_t home_input;
+    islet_present_state_t home_state;
+    uint64_t home_time;
+    uint32_t home_tick;
     lv_obj_t *home_badge_label;
     lv_obj_t *home_status_label;
     lv_obj_t *test_subtitle_label;
@@ -891,6 +896,39 @@ static void hosts_event(lv_event_t *event)
         companion_hosts_open(s_ui.settings_screen, is_landscape());
 }
 
+static void home_update_mode(void)
+{
+    const uint32_t tick = lv_tick_get();
+    s_ui.home_time += (uint32_t)(tick - s_ui.home_tick);
+    s_ui.home_tick = tick;
+    islet_present_update(&s_ui.home_state, &s_ui.home_input, s_ui.home_time);
+}
+
+static void home_clear_tasks(void)
+{
+    companion_tasks_close();
+    lv_obj_clean(s_ui.work_hosts);
+    lv_obj_clean(s_ui.pending_hosts);
+    lv_label_set_text(s_ui.work, "");
+    lv_label_set_text(s_ui.pending, "");
+    lv_obj_add_flag(s_ui.work, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(s_ui.pending, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(s_ui.tasks_button, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_state(s_ui.tasks_button, LV_STATE_DISABLED);
+}
+
+static void home_update_caption(void)
+{
+    const char *caption = "";
+    switch (s_ui.home_state.mode) {
+    case ISLET_PRESENT_LOCKED: caption = "电脑已锁定"; break;
+    case ISLET_PRESENT_COMPLETE: caption = "完成庆祝"; break;
+    case ISLET_PRESENT_IDLE: caption = s_ui.mood == ISLET_MOOD_FAILED ? "出错" : "待命中"; break;
+    default: break;
+    }
+    lv_label_set_text(s_ui.home_status_label, caption);
+}
+
 static void pet_timer(lv_timer_t *timer)
 {
     (void)timer;
@@ -899,10 +937,17 @@ static void pet_timer(lv_timer_t *timer)
         lv_label_set_text(s_ui.bluetooth_status, "配对窗口已关闭");
         lv_label_set_text(lv_obj_get_child(s_ui.bluetooth_action, 0), "进入配对");
     }
-    if (lv_screen_active() == s_ui.home_screen && s_ui.link == ISLET_UI_LINK_TRUSTED)
-        companion_content_tick(s_ui.pet_image, NULL, s_ui.pet_sync, s_ui.locked ? 0 : s_ui.mood, s_ui.reduced);
-    else if (lv_screen_active() == s_ui.settings_screen)
+    if (lv_screen_active() == s_ui.home_screen && s_ui.link == ISLET_UI_LINK_TRUSTED) {
+        const islet_present_mode_t before = s_ui.home_state.mode;
+        home_update_mode();
+        if (before != s_ui.home_state.mode) home_update_caption();
+        unsigned mood = s_ui.locked ? ISLET_MOOD_IDLE : s_ui.mood;
+        if (mood == ISLET_MOOD_CELEBRATING && s_ui.home_state.mode != ISLET_PRESENT_COMPLETE)
+            mood = ISLET_MOOD_IDLE;
+        companion_content_tick(s_ui.pet_image, NULL, s_ui.pet_sync, mood, s_ui.reduced);
+    } else if (lv_screen_active() == s_ui.settings_screen) {
         companion_content_name(s_ui.pet_name_image);
+    }
 }
 
 static void home_platforms(lv_obj_t *parent, const uint8_t *counts, unsigned group)
@@ -985,41 +1030,62 @@ static void create_bluetooth_screen(void)
 static void create_home_screen(void)
 {
     const bool wide = is_landscape();
+    const islet_present_layout_t layout = islet_present_layout(
+        wide ? ISLET_PRESENT_LANDSCAPE : ISLET_PRESENT_PORTRAIT);
+    const islet_present_palette_t palette = islet_present_palette(ISLET_PRESENT_DARK);
+    islet_present_init(&s_ui.home_state);
     s_ui.home_screen = lv_screen_active();
     style_screen(s_ui.home_screen);
+    lv_obj_set_style_bg_color(s_ui.home_screen, lv_color_hex(palette.background), 0);
+    lv_obj_set_style_bg_grad_color(s_ui.home_screen, lv_color_hex(0x214662), 0);
+    lv_obj_set_style_bg_grad_dir(s_ui.home_screen, LV_GRAD_DIR_VER, 0);
+
+    const int pet_center = layout.pet_x + layout.pet_w / 2;
+    for (int i = 0; i < 3; ++i) {
+        const int ripple_w = 94 + i * 46;
+        lv_obj_t *ripple = create_panel(s_ui.home_screen, pet_center - ripple_w / 2,
+                                       layout.water_y + 16 + i * 6,
+                                       ripple_w, 2, palette.accent, palette.accent, 1);
+        lv_obj_set_style_border_width(ripple, 0, 0);
+        lv_obj_set_style_bg_opa(ripple, LV_OPA_20, 0);
+    }
     s_ui.home_badge_label = create_label(s_ui.home_screen, "已连接", &lv_font_islet_sc_20, 0x96f6e0, LV_TEXT_ALIGN_LEFT);
     lv_obj_set_pos(s_ui.home_badge_label, 22, 23);
     s_ui.settings_button = header_button(s_ui.home_screen);
-    lv_obj_t *pet_panel = create_panel(s_ui.home_screen, 20, 72, wide ? 368 : 440, wide ? 386 : 360,
-                                        0x101f28, 0x284a50, 24);
+    lv_obj_set_height(s_ui.settings_button, layout.touch_min);
+    lv_obj_t *pet_panel = create_panel(s_ui.home_screen, layout.pet_x, layout.pet_y,
+                                      layout.pet_w, layout.pet_h + 28,
+                                      palette.background, palette.background, 0);
+    lv_obj_set_style_bg_opa(pet_panel, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(pet_panel, 0, 0);
     s_ui.pet_image = lv_image_create(pet_panel);
     lv_obj_align(s_ui.pet_image, LV_ALIGN_CENTER, 0, -14);
-    s_ui.pet_sync = create_label(pet_panel, "", &lv_font_islet_sc_20, COLOR_MUTED, LV_TEXT_ALIGN_CENTER);
-    lv_obj_align(s_ui.pet_sync, LV_ALIGN_BOTTOM_MID, 0, -20);
-    const int x = wide ? 408 : 20, y = wide ? 72 : 452, w = wide ? 372 : 440;
-    lv_obj_t *state = create_panel(s_ui.home_screen, x, y, w, wide ? 386 : 326,
-                                    COLOR_PANEL, COLOR_PANEL_EDGE, 24);
-    s_ui.work = create_label(state, "工作中 0", &lv_font_islet_sc_28, COLOR_TEXT, LV_TEXT_ALIGN_LEFT);
-    s_ui.work_hosts = lv_obj_create(state);
-    s_ui.pending = create_label(state, "待处理 0", &lv_font_islet_sc_28, 0xffc576, LV_TEXT_ALIGN_LEFT);
-    s_ui.pending_hosts = lv_obj_create(state);
-    lv_obj_set_pos(s_ui.work, 20, 18);
-    lv_obj_set_pos(s_ui.pending, 20, 124);
+    s_ui.pet_sync = create_label(s_ui.home_screen, "", &lv_font_islet_sc_20, palette.text, LV_TEXT_ALIGN_CENTER);
+    lv_obj_set_width(s_ui.pet_sync, layout.pet_w);
+    lv_obj_set_pos(s_ui.pet_sync, layout.pet_x, layout.water_y + 39);
+    const int x = layout.status_x, y = layout.status_y, w = s_ui.screen_w - x - 24;
+    s_ui.work = create_label(s_ui.home_screen, "工作中 0", &lv_font_islet_sc_28, palette.text, LV_TEXT_ALIGN_LEFT);
+    s_ui.work_hosts = lv_obj_create(s_ui.home_screen);
+    s_ui.pending = create_label(s_ui.home_screen, "待处理 0", &lv_font_islet_sc_28, 0xffc576, LV_TEXT_ALIGN_LEFT);
+    s_ui.pending_hosts = lv_obj_create(s_ui.home_screen);
+    lv_obj_set_pos(s_ui.work, x, y + 18);
+    lv_obj_set_pos(s_ui.pending, x, y + 124);
     lv_obj_t *groups[] = {s_ui.work_hosts, s_ui.pending_hosts};
     for (unsigned i = 0; i < 2; ++i) {
         lv_obj_remove_style_all(groups[i]);
         lv_obj_remove_flag(groups[i], LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_set_size(groups[i], w-40, 58);
+        lv_obj_set_size(groups[i], w, 58);
         lv_obj_set_style_pad_column(groups[i], 4, 0);
         lv_obj_set_style_pad_row(groups[i], 2, 0);
         lv_obj_set_flex_flow(groups[i], LV_FLEX_FLOW_ROW_WRAP);
-        lv_obj_set_pos(groups[i], 20, i == 0 ? 62 : 166);
+        lv_obj_set_pos(groups[i], x, y + (i == 0 ? 62 : 166));
     }
-    s_ui.home_status_label = create_label(state, "等待电脑同步", &lv_font_islet_sc_20, COLOR_MUTED, LV_TEXT_ALIGN_LEFT);
-    lv_obj_set_pos(s_ui.home_status_label, 20, 225);
-    lv_obj_set_width(s_ui.home_status_label, w-40);
-    s_ui.tasks_button = create_button(state, "查看待办", 20, wide ? 304 : 249, w-40, 54,
-                                      COLOR_BUTTON, COLOR_BUTTON_EDGE, 14, NULL);
+    s_ui.home_status_label = create_label(s_ui.home_screen, "等待电脑同步", &lv_font_islet_sc_28, palette.text, LV_TEXT_ALIGN_LEFT);
+    lv_obj_set_pos(s_ui.home_status_label, x, y + 18);
+    lv_obj_set_width(s_ui.home_status_label, w);
+    s_ui.tasks_button = create_button(s_ui.home_screen, "查看待办", x,
+                                      s_ui.screen_h - layout.primary_height - 22, w,
+                                      layout.primary_height, 0x2259A7, palette.primary, 16, NULL);
     lv_obj_add_event_cb(s_ui.tasks_button, tasks_event, LV_EVENT_CLICKED, (void *)(uintptr_t)COMPANION_ALL_HOSTS);
     lv_obj_add_state(s_ui.tasks_button, LV_STATE_DISABLED);
     lv_timer_create(pet_timer, 70, NULL);
@@ -1249,10 +1315,12 @@ void islet_ui_set_link(islet_ui_link_t link, uint32_t passkey)
         lv_obj_add_state(s_ui.hosts_button, LV_STATE_DISABLED);
         s_ui.locked = true;
         s_ui.mood = 0;
-        companion_tasks_close();
+        s_ui.home_input = (islet_present_input_t){0};
+        home_update_mode();
+        home_clear_tasks();
+        home_update_caption();
         lv_obj_add_state(s_ui.disconnect, LV_STATE_DISABLED);
         lv_obj_remove_state(s_ui.forget, LV_STATE_DISABLED);
-        lv_obj_add_state(s_ui.tasks_button, LV_STATE_DISABLED);
         if (lv_screen_active() == s_ui.home_screen) lv_screen_load(s_ui.bluetooth_screen);
     }
     if (s_ui.test_subtitle_label) lv_label_set_text(s_ui.test_subtitle_label, status);
@@ -1263,27 +1331,57 @@ bool islet_ui_companion_message(uint8_t type, const uint8_t *data, size_t size)
     if (type != 3) return s_ui.link != ISLET_UI_LINK_TRUSTED || s_ui.locked || companion_tasks_message(type, data, size);
     if ((size != 17 && size != 19) || data[0] > 1 || data[1] > 4 || data[2] > 1) return false;
     if (s_ui.link != ISLET_UI_LINK_TRUSTED) return true;
+    const bool prior_enhanced = s_ui.enhanced;
+    const islet_present_input_t prior = s_ui.home_input;
+    const islet_present_state_t prior_state = s_ui.home_state;
     s_ui.enhanced = size == 19;
     s_ui.locked = data[0] != 0;
     if (s_ui.enhanced && !s_ui.locked) lv_obj_remove_state(s_ui.hosts_button, LV_STATE_DISABLED);
     else lv_obj_add_state(s_ui.hosts_button, LV_STATE_DISABLED);
     s_ui.mood = data[1];
     s_ui.reduced = data[2]!=0;
-    if (s_ui.locked) companion_tasks_close();
+    s_ui.home_input = (islet_present_input_t){
+        .locked = s_ui.locked,
+        .connected = true,
+        .reduced_motion = s_ui.reduced,
+        .completed = !s_ui.locked && s_ui.mood == ISLET_MOOD_CELEBRATING,
+    };
     unsigned counts[2] = {0};
-    for (size_t i = 0; i < size - 3; ++i) counts[i % 2] += data[3 + i];
-    lv_label_set_text_fmt(s_ui.work, "工作中 %u", counts[0]);
-    lv_label_set_text_fmt(s_ui.pending, "待处理 %u", counts[1]);
-    home_platforms(s_ui.work_hosts, data + 3, 0);
-    home_platforms(s_ui.pending_hosts, data + 3, 1);
-    lv_obj_t *items[] = {s_ui.work, s_ui.pending, s_ui.work_hosts, s_ui.pending_hosts, s_ui.tasks_button};
-    for (unsigned i=0;i<sizeof(items)/sizeof(items[0]);i++) {
-        if (s_ui.locked) lv_obj_add_flag(items[i], LV_OBJ_FLAG_HIDDEN);
-        else lv_obj_remove_flag(items[i], LV_OBJ_FLAG_HIDDEN);
+    if (!s_ui.locked) {
+        for (size_t host = 0; host < (size - 3) / 2; ++host) {
+            s_ui.home_input.working[host] = data[3 + host * 2];
+            s_ui.home_input.pending[host] = data[4 + host * 2];
+            counts[0] += s_ui.home_input.working[host];
+            counts[1] += s_ui.home_input.pending[host];
+        }
     }
-    lv_label_set_text(s_ui.home_status_label, s_ui.locked ? "电脑已锁定" : counts[0] || counts[1] ? "" : "待命中");
-    if (!s_ui.locked && counts[1]) lv_obj_remove_state(s_ui.tasks_button, LV_STATE_DISABLED);
-    else lv_obj_add_state(s_ui.tasks_button, LV_STATE_DISABLED);
+    home_update_mode();
+    if (islet_present_requires_clear(&prior_state, &s_ui.home_state, &s_ui.home_input)) {
+        home_clear_tasks();
+    } else {
+        if (prior_enhanced != s_ui.enhanced ||
+            memcmp(prior.working, s_ui.home_input.working, sizeof(prior.working)) != 0) {
+            lv_label_set_text_fmt(s_ui.work, "工作中 %u", counts[0]);
+            home_platforms(s_ui.work_hosts, data + 3, 0);
+        }
+        if (prior_enhanced != s_ui.enhanced ||
+            memcmp(prior.pending, s_ui.home_input.pending, sizeof(prior.pending)) != 0) {
+            lv_label_set_text_fmt(s_ui.pending, "待处理 %u", counts[1]);
+            home_platforms(s_ui.pending_hosts, data + 3, 1);
+        }
+        if (counts[0]) lv_obj_remove_flag(s_ui.work, LV_OBJ_FLAG_HIDDEN);
+        else lv_obj_add_flag(s_ui.work, LV_OBJ_FLAG_HIDDEN);
+        if (counts[1]) {
+            lv_obj_remove_flag(s_ui.pending, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_remove_flag(s_ui.tasks_button, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_remove_state(s_ui.tasks_button, LV_STATE_DISABLED);
+        } else {
+            lv_obj_add_flag(s_ui.pending, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_add_flag(s_ui.tasks_button, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_add_state(s_ui.tasks_button, LV_STATE_DISABLED);
+        }
+    }
+    home_update_caption();
     lv_label_set_text(s_ui.home_badge_label, !s_ui.locked && counts[1] ? "有待办" : "已连接");
     lv_obj_set_style_text_color(s_ui.home_badge_label, lv_color_hex(!s_ui.locked && counts[1] ? 0xffc576 : 0x96f6e0), 0);
     s_ui.has_remote_snapshot = true;

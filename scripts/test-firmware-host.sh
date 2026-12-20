@@ -11,7 +11,7 @@ if [[ "$build_dir" != "${tmp_root%/}"/islet-firmware-tests.???????? || ! -d "$bu
 fi
 cleanup() {
   rm -f -- "$build_dir/device_frames" "$build_dir/device_snapshot" \
-    "$build_dir/device_receiver" "$build_dir/snapshot_demo"
+    "$build_dir/device_receiver" "$build_dir/snapshot_demo" +    "$build_dir/companion_ota" "$build_dir/companion_presentation"
   rmdir -- "$build_dir"
 }
 trap cleanup EXIT
@@ -38,3 +38,5 @@ run_test device_frames "${frames[@]}"
 run_test device_snapshot "${snapshot[@]}"
 run_test device_receiver "${receiver[@]}"
 run_test snapshot_demo "${receiver[@]}" "$main/snapshot_demo.c"
+run_test companion_ota "$main/companion_ota.c"
+run_test companion_presentation "$main/companion_presentation.c"

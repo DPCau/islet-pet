@@ -190,7 +190,7 @@ impl SecureChannel {
                     PrivatePkcs8KeyDer::from(identity.key).into(),
                 )
                 .map_err(|_| "电脑设备身份无效".to_owned())?;
-        config.alpn_protocols = vec![V3.to_vec()];
+        config.alpn_protocols = vec![V4.to_vec(), V3.to_vec()];
         config.resumption = rustls::client::Resumption::disabled();
         let tls = ClientConnection::new(
             Arc::new(config),
@@ -203,7 +203,7 @@ impl SecureChannel {
         })
     }
     pub fn enhanced(&self) -> bool {
-        self.tls.alpn_protocol() == Some(V3)
+        matches!(self.tls.alpn_protocol(), Some(V3 | V4))
     }
     pub fn peer(&self) -> Option<([u8; 32], String)> {
         if self.tls.is_handshaking() {
@@ -278,6 +278,7 @@ pub const HEARTBEAT: u8 = 25;
 pub const HOST_QUERY: u8 = 26;
 pub const HOST_RESULT: u8 = 27;
 const V3: &[u8] = b"islet-companion/3";
+const V4: &[u8] = b"islet-companion/4";
 
 #[cfg(test)]
 #[allow(deprecated)]
@@ -289,7 +290,7 @@ mod tests {
         Identity::generate(name).unwrap()
     }
 
-    fn server(client: &Identity, board: Identity, enhanced: bool) -> ServerConnection {
+    fn server(client: &Identity, board: Identity, protocols: &[&[u8]]) -> ServerConnection {
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let mut roots = RootCertStore::empty();
         roots.add(client.cert.clone().into()).unwrap();
@@ -308,9 +309,7 @@ mod tests {
                 PrivatePkcs8KeyDer::from(board.key).into(),
             )
             .unwrap();
-        if enhanced {
-            config.alpn_protocols = vec![V3.to_vec()];
-        }
+        config.alpn_protocols = protocols.iter().map(|protocol| protocol.to_vec()).collect();
         ServerConnection::new(Arc::new(config)).unwrap()
     }
 
@@ -338,11 +337,12 @@ mod tests {
         let desktop = identity("islet-desktop");
         let board = identity("islet-board");
         let pin = Sha256::digest(&board.cert).into();
-        let mut server = server(&desktop, board, false);
+        let mut server = server(&desktop, board, &[]);
         let mut client = SecureChannel::new(desktop, Some(pin)).unwrap();
         exchange(&mut client, &mut server).unwrap();
         exchange(&mut client, &mut server).unwrap();
         assert!(!client.enhanced());
+        assert_eq!(client.tls.alpn_protocol(), None);
         let shared = server
             .export_keying_material([0; 4], b"EXPORTER-Islet-device-confirmation", None)
             .unwrap();
@@ -363,22 +363,24 @@ mod tests {
     }
 
     #[test]
-    fn both_peers_must_negotiate_the_eight_host_profile() {
-        let desktop = identity("islet-desktop");
-        let board = identity("islet-board");
-        let mut server = server(&desktop, board, true);
-        let mut client = SecureChannel::new(desktop, None).unwrap();
-        assert!(!client.enhanced());
-        exchange(&mut client, &mut server).unwrap();
-        exchange(&mut client, &mut server).unwrap();
-        assert!(client.enhanced());
-        assert_eq!(server.alpn_protocol(), Some(V3));
+    fn prefers_v4_and_keeps_v3_eight_host_compatibility() {
+        for (protocols, expected) in [(&[V4, V3][..], V4), (&[V3][..], V3)] {
+            let desktop = identity("islet-desktop");
+            let mut server = server(&desktop, identity("islet-board"), protocols);
+            let mut client = SecureChannel::new(desktop, None).unwrap();
+            assert!(!client.enhanced());
+            exchange(&mut client, &mut server).unwrap();
+            exchange(&mut client, &mut server).unwrap();
+            assert!(client.enhanced());
+            assert_eq!(client.tls.alpn_protocol(), Some(expected));
+            assert_eq!(server.alpn_protocol(), Some(expected));
+        }
     }
 
     #[test]
     fn pinned_identity_change_stops_the_handshake() {
         let desktop = identity("islet-desktop");
-        let mut server = server(&desktop, identity("islet-board"), true);
+        let mut server = server(&desktop, identity("islet-board"), &[V4, V3]);
         let mut client = SecureChannel::new(desktop, Some([0; 32])).unwrap();
         let error = exchange(&mut client, &mut server).unwrap_err();
         assert!(

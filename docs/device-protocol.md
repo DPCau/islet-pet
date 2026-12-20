@@ -120,3 +120,37 @@ v3 沿用 v2 的 GATT 服务、能力探测 `0xa3` → `[0xa3, 2]`、TLS 1.3 双
 消息 22 的操作 0 打开提醒的来源应用，无附加字段。操作 1 接续到电脑，附题号和各题选择。操作 2 请求预览，附方向、页码和各题选择。每题选择占一个 `u16` 位掩码，最多 16 题，每题最多 16 个选项。逐次授权只接受 1（允许一次）或 2（拒绝）。操作 3 仅附当前预览的 `review:u32`。桌面校验请求、来源、选项与确认编号，取消、失效或重复提交均不会产生新答复。
 
 消息 23 的结果码 1–8 依次为已打开应用、在电脑继续、已提交待宿主确认、已提交、宿主已确认、失败、请回原终端、待办已结束。v3 增加 9 已取消、10 已过期、11 已在电脑处理、12 列表发生变化。板端按 `token` 匹配异步结果，收到 12 时只刷新正在查看的列表。宿主确认表示适配器确认交付，工具是否执行由宿主决定。
+
+## 协议 v4 · BLE OTA 离线骨架
+
+v4 沿用 v2/v3 的 GATT 服务、能力探测 `0xa3` → `[0xa3, 2]`、TLS 1.3 双向认证和消息头，仅在 TLS 握手通过 ALPN 选中 `islet-companion/4` 时启用。协商顺序为 v4 → v3 → 无 ALPN 的 v2。新版桌面与新版固件会选中 v4，固件保留 v3 ALPN 以便与旧版桌面兼容。v4 会话可收发 v3 全部消息，另定义固件更新消息 40–46。
+
+以下消息体未标宽度的整数字段占一个字节，多字节整数均为小端序。逻辑块大小固定 2048 字节，末块可短；块摘要为该块数据的 SHA-256，包摘要是完整固件包的 SHA-256。每累计 4096 字节或整包完成时保存续传检查点。
+
+| 类型 | 方向 | 消息体 |
+| --- | --- | --- |
+| 40 query | 桌面 → 板 | `request:u8` |
+| 41 start | 桌面 → 板 | `schema:u8, reserved:u8, version_code:u32, package_size:u32, board_model[16], layout[16], version[32], package_digest[32]`，共 106 字节，`schema=1`、`reserved=0`，无请求编号，应答回显 0 |
+| 42 block | 桌面 → 板 | `request:u8, block_index:u16, block_digest[32], data:1..2048`，最多 2083 字节 |
+| 43 confirm | 桌面 → 板 | `request:u8, confirmed_bytes:u32` |
+| 44 complete | 桌面 → 板 | `request:u8, package_digest[32]` |
+| 45 cancel | 桌面 → 板 | `request:u8` |
+| 46 result | 板 → 桌面 | `result:u8, request:u8, ...` |
+
+结果码：`0 ok / 1 invalid / 2 failed / 3 unknown / 4 busy`。应答体：
+
+```text
+40 query     -> [0, request, state:u8, confirmed_bytes:u32]
+41 start     -> [0, 0, state:u8, confirmed_bytes:u32]
+42 block     -> [0, request, confirmed_bytes:u32]
+43 confirm   -> [0, request, confirmed_bytes:u32]
+44 complete  -> [0, request, state:u8]
+45 cancel    -> [0, request]
+其它/未知    -> [3, request]
+```
+
+已识别类型的字段/长度非法返回 invalid，未知类型返回 unknown。
+
+主机测试状态机为 `idle → receiving → ready → activating → done`。断线后从最后一个保存的检查点进入 `paused`，没有检查点时回到 `idle`。续传重新匹配包元数据并交给测试回调核验已确认前缀，失败则清除检查点。整包校验与激活阻止项也由测试回调模拟。
+
+板端只在 v4 会话双向确认后接受 40–45；其他会话或反向收到 46 时结束安全会话。当前板端可查询状态，实际更新请求会在 `start` 阶段被拒绝。桌面「设置 → 设备连接」提供离线模拟，模拟确认版本保存在桌面应用的数据目录。真实设备签名校验、Flash 写入、分区迁移与回滚尚未接入。

@@ -1,5 +1,11 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
+import {
+  FIRMWARE_ACTION_LABEL,
+  firmwareDetails,
+  type FirmwareAction,
+  type FirmwareStatus,
+} from "../lib/deviceFirmware";
 import type {
   DeviceDiscoveryView,
   DeviceLinkState,
@@ -54,6 +60,61 @@ export function DeviceSettings() {
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [pollError, setPollError] = useState<string | null>(null);
+  const [firmware, setFirmware] = useState<FirmwareStatus | null>(null);
+  const [firmwareError, setFirmwareError] = useState<string | null>(null);
+  const [firmwareReadError, setFirmwareReadError] = useState<string | null>(null);
+  const [firmwareBusy, setFirmwareBusy] = useState(false);
+  const firmwareRequest = useRef(0);
+  const firmwareReadPending = useRef(false);
+  const firmwareActionPending = useRef(false);
+
+  const refreshFirmware = useCallback(async () => {
+    if (firmwareActionPending.current || firmwareReadPending.current) return;
+    firmwareReadPending.current = true;
+    const request = ++firmwareRequest.current;
+    try {
+      const next = await api.deviceFirmwareStatus();
+      if (request === firmwareRequest.current) {
+        setFirmware(next);
+        setFirmwareReadError(null);
+      }
+    } catch (error) {
+      if (request === firmwareRequest.current) {
+        setFirmwareReadError(`读取固件模拟状态失败：${errorText(error)}`);
+      }
+    } finally {
+      firmwareReadPending.current = false;
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshFirmware();
+    const timer = window.setInterval(() => void refreshFirmware(), 500);
+    return () => {
+      ++firmwareRequest.current;
+      window.clearInterval(timer);
+    };
+  }, [refreshFirmware]);
+
+  const runFirmwareAction = async (action: FirmwareAction) => {
+    if (firmwareActionPending.current) return;
+    firmwareActionPending.current = true;
+    const request = ++firmwareRequest.current;
+    setFirmwareBusy(true);
+    setFirmwareError(null);
+    try {
+      const next = await api.deviceFirmwareAction(action);
+      if (request === firmwareRequest.current) {
+        setFirmware(next);
+        setFirmwareReadError(null);
+      }
+    } catch (error) {
+      if (request === firmwareRequest.current) setFirmwareError(errorText(error));
+    } finally {
+      firmwareActionPending.current = false;
+      if (request === firmwareRequest.current) setFirmwareBusy(false);
+    }
+  };
 
   const refresh = useCallback(async () => {
     try {
@@ -118,6 +179,7 @@ export function DeviceSettings() {
     link?.state === "awaitingPairing" ||
     link?.state === "connected";
   const canConnect = !busy && scanning && selected !== null && !linkActive;
+  const firmwareView = firmware && firmwareDetails(firmware);
   const disconnectLabel =
     link?.state === "connected"
       ? "断开连接"
@@ -138,7 +200,7 @@ export function DeviceSettings() {
           <button
             type="button"
             className="btn"
-            onClick={() => void refresh()}
+            onClick={() => { void refresh(); void refreshFirmware(); }}
             disabled={busy}
           >
             <RefreshIcon /> 刷新状态
@@ -319,6 +381,41 @@ export function DeviceSettings() {
           </div>
         </div>
       )}
+
+      <div className="section">
+        <div className="section-label">设备固件 · 离线模拟</div>
+        <div className="panel">
+          <div className="row">
+            <div className="row-main">
+              <div className="row-title">离线模拟，不会写入设备或执行真实刷写</div>
+              <div className="row-desc">无需连接蓝牙。实际设备首次迁移需通过 USB。</div>
+            </div>
+          </div>
+          {firmware && firmwareView && (
+            <div className="row">
+              <div className="row-main">
+                <div className="row-title">{firmwareView.title}</div>
+                <div className="row-desc">{firmwareView.version}</div>
+                {firmware.reason && <div className="row-desc">{firmware.reason}</div>}
+              </div>
+              {firmware.actions.map((action) => (
+                <button
+                  key={action}
+                  type="button"
+                  className={action === "start" || action === "activate" ? "btn primary" : "btn"}
+                  disabled={firmwareBusy}
+                  onClick={() => void runFirmwareAction(action)}
+                >
+                  {FIRMWARE_ACTION_LABEL[action]}
+                </button>
+              ))}
+            </div>
+          )}
+          {(firmwareError ?? firmwareReadError) && (
+            <div className="row device-error" role="alert">{firmwareError ?? firmwareReadError}</div>
+          )}
+        </div>
+      </div>
 
       <div className="section">
         <div className="notice">

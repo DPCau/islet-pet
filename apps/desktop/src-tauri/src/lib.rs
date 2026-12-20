@@ -320,6 +320,19 @@ fn get_device_link(state: State<'_, Arc<AppState>>) -> devices::DeviceLinkView {
 }
 
 #[tauri::command]
+fn device_firmware_status(state: State<'_, Arc<AppState>>) -> devices::firmware::FirmwareStatus {
+    state.device_firmware.status()
+}
+
+#[tauri::command]
+fn device_firmware_action(
+    state: State<'_, Arc<AppState>>,
+    action: devices::firmware::FirmwareAction,
+) -> Result<devices::firmware::FirmwareStatus, String> {
+    state.device_firmware.act(action)
+}
+
+#[tauri::command]
 fn companion_trust(state: State<'_, Arc<AppState>>) -> Value {
     let binding = state.device_trust.binding();
     let confirmation = state.device_trust.confirmation.lock().unwrap();
@@ -870,6 +883,7 @@ pub fn run() {
                 device_discovery: devices::DeviceDiscovery::default(),
                 device_link: devices::DeviceLink::default(),
                 device_trust: Default::default(),
+                device_firmware: devices::firmware::FirmwareSimulation::load(&data_dir),
                 settings: store,
                 runtime,
                 app: Some(app.handle().clone()),
@@ -924,6 +938,8 @@ pub fn run() {
             clear_device_discovery,
             select_discovered_device,
             get_device_link,
+            device_firmware_status,
+            device_firmware_action,
             connect_selected_device,
             companion_trust,
             confirm_companion,

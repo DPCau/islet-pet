@@ -18,7 +18,9 @@
 #include "psa/crypto.h"
 #include "touch_self_test.h"
 #include "companion_content.h"
+#include "companion_ota.h"
 
+#define V4_ALPN "islet-companion/4"
 #define V3_ALPN "islet-companion/3"
 #define TRUST 1
 #define READY 2
@@ -179,7 +181,7 @@ static void update_ui(islet_ui_link_t state, uint32_t code)
     }
 }
 
-static bool serve(mbedtls_ssl_context *ssl, session_t *session)
+static bool serve(mbedtls_ssl_context *ssl, session_t *session, islet_ota_t *ota)
 {
     uint8_t peer_pin[32], exporter[4];
     if (!digest(mbedtls_ssl_get_peer_cert(ssl), peer_pin) ||
@@ -189,7 +191,8 @@ static bool serve(mbedtls_ssl_context *ssl, session_t *session)
                            (uint32_t)exporter[2] << 8 | exporter[3]) % 1000000;
     if (!session->has_pin) update_ui(ISLET_UI_LINK_CONFIRM_DEVICE, code);
     const char *protocol = mbedtls_ssl_get_alpn_protocol(ssl);
-    const bool enhanced = protocol && strcmp(protocol, V3_ALPN) == 0;
+    const bool v4 = protocol && strcmp(protocol, V4_ALPN) == 0;
+    const bool enhanced = v4 || (protocol && strcmp(protocol, V3_ALPN) == 0);
     const TickType_t start = xTaskGetTickCount();
     TickType_t last_rx = start;
     bool remote = false, ready = false;
@@ -199,6 +202,7 @@ static bool serve(mbedtls_ssl_context *ssl, session_t *session)
     while (session->generation == atomic_load(&s_generation)) {
         if (atomic_exchange(&s_forget, false)) {
             set_blob("peer", NULL, 0);
+            islet_ota_init(ota, NULL);
             if (ready) send_tls(ssl, REVOKE, NULL, 0);
             break;
         }
@@ -229,9 +233,16 @@ static bool serve(mbedtls_ssl_context *ssl, session_t *session)
             if (buffer[0] == TRUST && len == 0 && !remote) remote = true;
             else if (buffer[0] == REVOKE && len == 0 && ready) {
                 set_blob("peer", NULL, 0);
+                islet_ota_init(ota, NULL);
                 goto done;
             } else if (ready && buffer[0] == HEARTBEAT && len == 0) {
                 if (!send_tls(ssl, HEARTBEAT, NULL, 0)) goto done;
+            } else if (buffer[0] >= ISLET_OTA_QUERY && buffer[0] <= ISLET_OTA_RESULT) {
+                if (!ready || !v4 || buffer[0] == ISLET_OTA_RESULT) goto done;
+                uint8_t reply[ISLET_OTA_REPLY_BYTES];
+                const size_t reply_len = islet_ota_receive(ota, buffer[0], buffer + 3, len,
+                                                           reply, sizeof(reply));
+                if (!reply_len || !send_tls(ssl, ISLET_OTA_RESULT, reply, reply_len)) goto done;
             } else if (buffer[0] == 3 && len != (enhanced ? 19u : 17u)) goto done;
             else if (buffer[0] == 27 && !enhanced) goto done;
             else if (!ready || !companion_content_receive(buffer[0], buffer + 3, len)) goto done;
@@ -244,7 +255,7 @@ done:
     return false;
 }
 
-static int run_tls(session_t *session)
+static int run_tls(session_t *session, islet_ota_t *ota)
 {
     int result = -1;
     identity_t id = {0};
@@ -264,7 +275,7 @@ static int run_tls(session_t *session)
         (result = mbedtls_x509_crt_parse_der(&cert, id.cert, id.cert_len)) != 0 ||
         (result = mbedtls_ssl_config_defaults(&config, MBEDTLS_SSL_IS_SERVER, MBEDTLS_SSL_TRANSPORT_STREAM, MBEDTLS_SSL_PRESET_DEFAULT)) != 0)
         goto done;
-    static const char *protocols[] = {V3_ALPN, NULL};
+    static const char *protocols[] = {V4_ALPN, V3_ALPN, NULL};
     if ((result = mbedtls_ssl_conf_alpn_protocols(&config, protocols)) != 0) goto done;
     mbedtls_ssl_conf_min_tls_version(&config, MBEDTLS_SSL_VERSION_TLS1_3);
     mbedtls_ssl_conf_max_tls_version(&config, MBEDTLS_SSL_VERSION_TLS1_3);
@@ -284,7 +295,7 @@ static int run_tls(session_t *session)
     if (result == 0) {
         session->handshake_started = 0;
         ESP_LOGI(TAG, "TLS handshake completed");
-        serve(&ssl, session);
+        serve(&ssl, session, ota);
     }
 done:
     mbedtls_platform_zeroize(&id, sizeof(id));
@@ -300,13 +311,19 @@ static void secure_task(void *ctx)
     (void)ctx;
     if (psa_crypto_init() != PSA_SUCCESS) { vTaskDelete(NULL); return; }
     uint32_t blocked = 0;
+    islet_ota_t ota;
+    islet_ota_init(&ota, NULL);
     for (;;) {
         session_t session = {0};
-        if (atomic_exchange(&s_forget, false)) set_blob("peer", NULL, 0);
+        if (atomic_exchange(&s_forget, false)) {
+            set_blob("peer", NULL, 0);
+            islet_ota_init(&ota, NULL);
+        }
         if (!xQueueReceive(s_input, &session.fragment, pdMS_TO_TICKS(100))) continue;
         session.generation = session.fragment.generation;
         if (!session.generation || session.generation == blocked || session.generation != atomic_load(&s_generation)) continue;
-        const int status = run_tls(&session);
+        const int status = run_tls(&session, &ota);
+        islet_ota_disconnect(&ota);
         if (status != 0) ESP_LOGW(TAG, "Handshake ended (%d)", status);
         atomic_store(&s_ready, 0);
         message_t abandoned;

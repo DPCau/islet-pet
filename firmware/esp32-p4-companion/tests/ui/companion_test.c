@@ -238,7 +238,11 @@ int main(int argc, char **argv)
     assert(islet_ui_companion_message(3, summary, 19));
     assert(has_label(s_ui.home_screen, "待处理 8"));
     assert(lv_obj_get_child_count(s_ui.pending_hosts) == 8);
+    lv_obj_t *first_source = lv_obj_get_child(s_ui.pending_hosts, 0);
+    assert(islet_ui_companion_message(3, summary, sizeof(summary)));
+    assert(lv_obj_get_child(s_ui.pending_hosts, 0) == first_source);
     lv_obj_update_layout(s_ui.home_screen);
+    assert(lv_obj_get_height(s_ui.tasks_button) >= ISLET_PRESENT_TOUCH_MIN);
     check_widget(s_ui.home_screen, w, h);
     save_ppm("eight-sources");
     click(indev, s_ui.settings_button);
@@ -351,6 +355,15 @@ int main(int argc, char **argv)
     assert(islet_ui_companion_message(3, summary, sizeof(summary)));
     assert(!s.screen && lv_obj_has_flag(s_ui.tasks_button, LV_OBJ_FLAG_HIDDEN));
     assert(lv_obj_has_state(s_ui.hosts_button, LV_STATE_DISABLED));
+    assert(lv_obj_get_child_count(s_ui.pending_hosts) == 0);
+    assert(lv_obj_get_child_count(s_ui.work_hosts) == 0);
+    assert(has_label(s_ui.home_screen, "电脑已锁定"));
+    uint8_t completed[19] = {0, ISLET_MOOD_CELEBRATING, 1};
+    assert(islet_ui_companion_message(3, completed, sizeof(completed)));
+    assert(has_label(s_ui.home_screen, "完成庆祝"));
+    lv_tick_inc(ISLET_PRESENT_COMPLETE_MS);
+    pet_timer(NULL);
+    assert(has_label(s_ui.home_screen, "待命中"));
     summary[0] = 0;
     assert(islet_ui_companion_message(3, summary, sizeof(summary)));
     click(indev, s_ui.tasks_button);
