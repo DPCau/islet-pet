@@ -1,3 +1,4 @@
+import { useTranslation } from "../lib/useLocalization";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { UnlistenFn } from "@tauri-apps/api/event";
@@ -118,6 +119,7 @@ function SpriteCanvas({ image, mood, reducedMotion, onError }: {
 }
 
 export function Pet() {
+  const { t } = useTranslation();
   const { snapshot } = useSnapshot();
   const { settings } = useSettings();
   const [packs, setPacks] = useState<PetPack[]>([]);
@@ -189,7 +191,8 @@ export function Pet() {
     return () => window.removeEventListener("resize", resize);
   }, [native]);
   const mood = snapshot.pet.mood;
-  const bubble = snapshot.pet.bubble;
+  const rawBubble = snapshot.pet.bubble;
+  const bubble = rawBubble && (snapshot.pet.bubbleGenerated || (snapshot.pet.host === "codex" && snapshot.activeSessionId === snapshot.demoSessionId) ? t(rawBubble) : rawBubble);
   const reduced =
     settings.reducedMotion ||
     (typeof window !== "undefined" &&
@@ -226,7 +229,7 @@ export function Pet() {
           </div>
           <div className="pet-mood-pill" style={{ fontSize: settings.petStatusFontSize }}>
             <i style={{ background: moodColor(mood) }} />
-            <span>{MOOD_LABEL[mood]}{snapshot.pet.host && <> · {HOST_LABEL[snapshot.pet.host]}</>}</span>
+            <span>{t(MOOD_LABEL[mood])}{snapshot.pet.host && <> · {snapshot.pet.host === "generic" ? t("通用 Agent") : HOST_LABEL[snapshot.pet.host]}</>}</span>
           </div>
         </div>
       </div>

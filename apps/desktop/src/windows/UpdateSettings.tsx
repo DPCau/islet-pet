@@ -1,3 +1,5 @@
+import { translateDiagnostic } from "../lib/i18n";
+import { useTranslation } from "../lib/useLocalization";
 import { useEffect, useRef, useState } from "react";
 import { api, onUpdateAvailable, onUpdateProgress } from "../lib/api";
 import type { GatekeeperStatus, SettingsPatch, UpdateChannel, UpdateInfo, UpdateProgress, UpdateProxy } from "../lib/types";
@@ -15,6 +17,7 @@ interface Props {
 }
 
 export function UpdateSettings({ active, onAvailability, onInstalling, version, proxy, channel, autoCheck, save }: Props) {
+  const { t } = useTranslation();
   const [draft, setDraft] = useState<UpdateProxy | null>(null);
   const [busy, setBusy] = useState<"save" | "check" | "install" | null>(null);
   const [result, setResult] = useState<UpdateInfo | null>(null);
@@ -70,7 +73,7 @@ export function UpdateSettings({ active, onAvailability, onInstalling, version, 
     refresh();
     window.addEventListener("focus", refresh);
     return () => { window.removeEventListener("focus", refresh); policyRead.current++; };
-  }, [active]);
+  }, [active, t]);
 
   function clearResult() {
     revision.current++;
@@ -154,16 +157,16 @@ export function UpdateSettings({ active, onAvailability, onInstalling, version, 
 
   const percent = progress?.total ? Math.round(100 * progress.downloaded / progress.total) : undefined;
   const progressText = progress && ({
-    checking: "正在检查安装条件…", waiting: progress.message,
-    downloading: percent === undefined ? "正在下载…" : "已下载 " + percent + "%",
-    verifying: "正在验证版本和签名…", installing: "正在安装，请勿退出…", finished: "更新完成，正在重启…",
+    checking: t("正在检查安装条件…"), waiting: progress.message && t(progress.message),
+    downloading: percent === undefined ? t("正在下载…") : t("已下载 {0}%", percent),
+    verifying: t("正在验证版本和签名…"), installing: t("正在安装，请勿退出…"), finished: t("更新完成，正在重启…"),
   })[progress.phase];
 
   return (
     <>
-      <div className="page-head"><div className="page-title">关于与更新</div>
+      <div className="page-head"><div className="page-title">{t("关于与更新")}</div>
         <button type="button" className="link-btn" onClick={() => void api.openReleases(result?.available ? "v" + result.version : null).catch((e) => setError(String(e)))}>
-          发布记录 <ExternalIcon />
+          {t("发布记录")}<ExternalIcon />
         </button>
       </div>
       <section className="section panel update-panel">
@@ -171,108 +174,108 @@ export function UpdateSettings({ active, onAvailability, onInstalling, version, 
           <IsletMark />
           <div className="row-main">
             <div className="brand-name">Islet Pet</div>
-            <div className="row-desc">{version ? "当前版本 v" + version : "正在读取版本…"}</div>
+            <div className="row-desc">{version ? t("当前版本 v{0}", version) : t("正在读取版本…")}</div>
           </div>
           <button type="button" className="btn primary" onClick={() => void apply(draft, true)} disabled={!!busy}>
             <RefreshIcon className={busy === "check" ? "spinning" : ""} />
-            {busy === "check" ? "检查中…" : draft ? "保存并检查更新" : "立即检查"}
+            {busy === "check" ? t("检查中…") : draft ? t("保存并检查更新") : t("立即检查")}
           </button>
         </div>
         <div className="row" role="status">
           <div className="row-main">
             {result ? <>
               <div className="row-title result-note"><CheckIcon />{result.available
-                ? "发现新版本 v" + result.version + (result.preview ? " 预览版" : "")
-                : result.reason ?? "当前已是最新版本"}</div>
-              {result.available && result.reason && <div className="row-desc">{result.reason}</div>}
+                ? t("发现新版本 v{0}", result.version) + (result.preview ? t(" 预览版") : "")
+                : result.reason ? translateDiagnostic(t, result.reason) : t("当前已是最新版本")}</div>
+              {result.available && result.reason && <div className="row-desc">{translateDiagnostic(t, result.reason)}</div>}
               {result.notes && <div className="row-desc update-notes">{result.notes}</div>}
-            </> : <div className="row-desc">{deferred ? "已推迟更新，随时可以重新检查。" : "发现新版时只提醒。确认下载并安装后，应用会验证签名并重启。"}</div>}
+            </> : <div className="row-desc">{deferred ? t("已推迟更新，随时可以重新检查。") : t("发现新版时只提醒。确认下载并安装后，应用会验证签名并重启。")}</div>}
           </div>
         </div>
         {result?.available && !progress && <div className="row row-actions">
-          <button type="button" className="link-btn" disabled={!!busy} onClick={() => { clearResult(); setDeferred(true); }}>稍后处理</button>
-          {result.hasPkg && <button type="button" className="btn" disabled={!!busy} onClick={() => void api.openPkgDownload(result.id).catch((e) => setError(String(e)))}>下载 PKG</button>}
-          {result.installable && <button type="button" className="btn primary" onClick={() => void install()} disabled={!!busy || !!draft}>下载并安装</button>}
+          <button type="button" className="link-btn" disabled={!!busy} onClick={() => { clearResult(); setDeferred(true); }}>{t("稍后处理")}</button>
+          {result.hasPkg && <button type="button" className="btn" disabled={!!busy} onClick={() => void api.openPkgDownload(result.id).catch((e) => setError(String(e)))}>{t("下载 PKG")}</button>}
+          {result.installable && <button type="button" className="btn primary" onClick={() => void install()} disabled={!!busy || !!draft}>{t("下载并安装")}</button>}
         </div>}
         {progress && <div className="row" role="status">
           <div className="row-main">{progressText}{progress.phase === "downloading" && <progress max={100} value={percent} />}</div>
-          {!["installing", "finished"].includes(progress.phase) && <button type="button" className="btn" onClick={() => void api.cancelUpdate(progress.id).catch((e) => setError(String(e)))}>取消更新</button>}
+          {!["installing", "finished"].includes(progress.phase) && <button type="button" className="btn" onClick={() => void api.cancelUpdate(progress.id).catch((e) => setError(String(e)))}>{t("取消更新")}</button>}
         </div>}
-        {error && <div role="alert" className="row result-note error"><AlertIcon /><span className="row-main">{error}</span></div>}
+        {error && <div role="alert" className="row result-note error"><AlertIcon /><span className="row-main">{translateDiagnostic(t, error)}</span></div>}
       </section>
 
       <section className="section">
-        <div className="section-label">更新偏好</div>
+        <div className="section-label">{t("更新偏好")}</div>
         <div className="panel">
           <div className="row">
-            <div className="row-main"><div className="row-title">自动检查更新</div><div className="row-desc">每次启动后检查，之后每 24 小时一次。关闭后仍可手动检查。</div></div>
-            <button type="button" className={autoCheck ? "toggle on" : "toggle"} role="switch" aria-label="自动检查更新" aria-checked={autoCheck} disabled={!!busy} onClick={() => void apply(null, false, { autoUpdateCheck: !autoCheck })} />
+            <div className="row-main"><div className="row-title">{t("自动检查更新")}</div><div className="row-desc">{t("每次启动后检查，之后每 24 小时一次。关闭后仍可手动检查。")}</div></div>
+            <button type="button" className={autoCheck ? "toggle on" : "toggle"} role="switch" aria-label={t("自动检查更新")} aria-checked={autoCheck} disabled={!!busy} onClick={() => void apply(null, false, { autoUpdateCheck: !autoCheck })} />
           </div>
           <div className="row">
-            <div className="row-main"><label className="row-title" htmlFor="update-channel">更新频道</label><div className="row-desc">预览版频道也会收到更新的稳定版。</div></div>
+            <div className="row-main"><label className="row-title" htmlFor="update-channel">{t("更新频道")}</label><div className="row-desc">{t("预览版频道也会收到更新的稳定版。")}</div></div>
             <select id="update-channel" value={channel} disabled={!!busy} onChange={(event) => void apply(null, false, { updateChannel: event.target.value as UpdateChannel })}>
-              <option value="stable">稳定版</option>
-              <option value="preview">预览版</option>
+              <option value="stable">{t("稳定版")}</option>
+              <option value="preview">{t("预览版")}</option>
             </select>
           </div>
         </div>
       </section>
 
       <section className="section">
-        <div className="section-label">更新代理</div>
+        <div className="section-label">{t("更新代理")}</div>
         <div className="panel">
           <div className="row">
             <div className="row-main">
-              <label className="row-title" htmlFor="update-proxy">连接方式</label>
-              <div className="row-desc">检查和应用内下载都使用这里的设置。默认跟随系统。</div>
+              <label className="row-title" htmlFor="update-proxy">{t("连接方式")}</label>
+              <div className="row-desc">{t("检查和应用内下载都使用这里的设置。默认跟随系统。")}</div>
             </div>
             <select id="update-proxy" value={current.mode} disabled={!!busy}
               onChange={(e) => changeMode(e.target.value as UpdateProxy["mode"])}>
-              <option value="system">跟随系统</option>
-              <option value="manual">手动代理</option>
-              <option value="direct">关闭代理（直连）</option>
+              <option value="system">{t("跟随系统")}</option>
+              <option value="manual">{t("手动代理")}</option>
+              <option value="direct">{t("关闭代理（直连）")}</option>
             </select>
           </div>
           {current.mode === "manual" && <form className="row proxy-form" onSubmit={(e) => {
             e.preventDefault();
             if (draft) void apply(draft, false);
           }}>
-            <label className="row-title" htmlFor="proxy-address">代理地址</label>
+            <label className="row-title" htmlFor="proxy-address">{t("代理地址")}</label>
             <input id="proxy-address" type="text" autoComplete="off" spellCheck={false} disabled={!!busy}
               aria-describedby="proxy-help" placeholder="http://127.0.0.1:7897" value={current.address}
               onChange={(e) => edit({ mode: "manual", address: e.target.value })} />
-            <button className="btn" type="submit" disabled={!!busy || !draft}>保存</button>
-            <div className="row-desc" id="proxy-help">支持 HTTP、HTTPS、SOCKS5 和 SOCKS5H。请填写主机和端口，不含账号密码。</div>
+            <button className="btn" type="submit" disabled={!!busy || !draft}>{t("保存")}</button>
+            <div className="row-desc" id="proxy-help">{t("支持 HTTP、HTTPS、SOCKS5 和 SOCKS5H。请填写主机和端口，不含账号密码。")}</div>
           </form>}
         </div>
       </section>
 
-      {saved && <div className="result-note" role="status"><CheckIcon />代理设置已保存</div>}
+      {saved && <div className="result-note" role="status"><CheckIcon />{t("代理设置已保存")}</div>}
       {gatekeeper?.supported && <section className="section">
-        <div className="section-label">首次打开与系统安全</div>
+        <div className="section-label">{t("首次打开与系统安全")}</div>
         <div className="panel security-panel">
           <div className="row">
             <ShieldIcon />
             <div className="row-main">
-              <div className="row-title">{gatekeeper.message}</div>
-              <div className="row-desc">应用和 PKG 未经 Apple 公证。首次打开受阻时，建议只为当前文件选择「仍要打开」，按系统提示认证。</div>
+              <div className="row-title">{t(gatekeeper.message)}</div>
+              <div className="row-desc">{t("应用和 PKG 未经 Apple 公证。首次打开受阻时，建议只为当前文件选择「仍要打开」，按系统提示认证。")}</div>
             </div>
-            <button type="button" className="btn" onClick={() => void api.openSecuritySettings().catch((e) => setPolicyError(String(e)))}>隐私与安全性 <ExternalIcon /></button>
+            <button type="button" className="btn" onClick={() => void api.openSecuritySettings().catch((e) => setPolicyError(String(e)))}>{t("隐私与安全性")}<ExternalIcon /></button>
           </div>
           <details className="security-details" onToggle={(e) => { if (!e.currentTarget.open) setConfirmPolicy(null); }}>
-            <summary>高级选项 · 整台 Mac 的应用来源</summary>
-            <div className="row-desc">允许所有来源会降低对其他下载应用的保护。新版 macOS 还需在系统设置中手动选择「任何来源」。完成后请恢复 Gatekeeper。</div>
+            <summary>{t("高级选项 · 整台 Mac 的应用来源")}</summary>
+            <div className="row-desc">{t("允许所有来源会降低对其他下载应用的保护。新版 macOS 还需在系统设置中手动选择「任何来源」。完成后请恢复 Gatekeeper。")}</div>
             <div className="row-actions">
-              <button type="button" className="link-btn" disabled={!!busy} onClick={() => { setPolicyError(""); setConfirmPolicy(null); void refreshPolicy(); }}>刷新状态</button>
+              <button type="button" className="link-btn" disabled={!!busy} onClick={() => { setPolicyError(""); setConfirmPolicy(null); void refreshPolicy(); }}>{t("刷新状态")}</button>
               {confirmPolicy === null ? <button type="button" className="btn" disabled={!!busy || gatekeeper.enabled === null}
-                onClick={() => setConfirmPolicy(gatekeeper.enabled)}>{gatekeeper.enabled === false ? "恢复 Gatekeeper" : "允许所有来源"}</button> : <>
-                <span className="row-desc">{confirmPolicy ? "确认对整台 Mac 放宽保护？" : "确认重新启用 Gatekeeper？"}</span>
-                <button type="button" className="btn" onClick={() => setConfirmPolicy(null)}>取消</button>
-                <button type="button" className="btn" onClick={() => void toggleGatekeeper(confirmPolicy)}>确认并请求管理员认证</button>
+                onClick={() => setConfirmPolicy(gatekeeper.enabled)}>{gatekeeper.enabled === false ? t("恢复 Gatekeeper") : t("允许所有来源")}</button> : <>
+                <span className="row-desc">{confirmPolicy ? t("确认对整台 Mac 放宽保护？") : t("确认重新启用 Gatekeeper？")}</span>
+                <button type="button" className="btn" onClick={() => setConfirmPolicy(null)}>{t("取消")}</button>
+                <button type="button" className="btn" onClick={() => void toggleGatekeeper(confirmPolicy)}>{t("确认并请求管理员认证")}</button>
               </>}
             </div>
           </details>
-          {policyError && <div role="alert" className="row result-note error">{policyError}</div>}
+          {policyError && <div role="alert" className="row result-note error">{translateDiagnostic(t, policyError)}</div>}
         </div>
       </section>}
     </>

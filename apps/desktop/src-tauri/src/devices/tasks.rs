@@ -784,6 +784,9 @@ mod tests {
     fn prompt(replyable: bool, multi: bool) -> Entry {
         Entry::Legacy(
             PendingPrompt {
+                title_generated: false,
+                question_generated: false,
+                options_generated: false,
                 event_id: "request".into(),
                 source_app: None,
                 kind: EventKind::QuestionRequested,

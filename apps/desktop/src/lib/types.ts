@@ -40,6 +40,9 @@ export interface PromptOption {
 }
 
 export interface PendingPrompt {
+  titleGenerated?: boolean;
+  questionGenerated?: boolean;
+  optionsGenerated?: boolean;
   eventId: string;
   kind: EventKind;
   title: string;
@@ -107,6 +110,8 @@ export type InteractionAnswer =
   | { decision: "allow-once" | "reject" };
 
 export interface Session {
+  activityGenerated?: boolean;
+  messageGenerated?: boolean;
   id: string;
   host: HostId;
   surface: Surface;
@@ -125,6 +130,7 @@ export interface Session {
 export type PetMood = "idle" | "working" | "waiting" | "celebrating" | "failed";
 
 export interface PetView {
+  bubbleGenerated?: boolean;
   mood: PetMood;
   animation: string;
   bubble?: string;
@@ -132,6 +138,7 @@ export interface PetView {
 }
 
 export interface ActivityItem {
+  textGenerated?: boolean;
   id: string;
   ts: number;
   host: HostId;
@@ -161,6 +168,7 @@ export interface WindowSnapshot extends AppSnapshot {
 }
 
 export interface IslandStatusGroup {
+  count?: number | null;
   label: string;
   meta: string;
   hosts: HostId[];
@@ -222,6 +230,9 @@ export interface IslandPresentation {
   cameraRight: number;
 }
 
+export type Locale = "en" | "zh-CN" | "zh-TW" | "ja";
+export type Language = "system" | Locale;
+
 export type Appearance = "auto" | "light" | "dark";
 
 export type UpdateChannel = "stable" | "preview";
@@ -258,6 +269,8 @@ export interface GatekeeperStatus {
 }
 
 export interface Settings {
+  language: Language;
+  systemLanguage: Locale;
   appearance: Appearance;
   updateProxy: UpdateProxy;
   updateChannel: UpdateChannel;
@@ -289,7 +302,7 @@ export interface Settings {
   codexAppServerInteractions: boolean;
 }
 
-export type SettingsPatch = Partial<Omit<Settings, "petX" | "petY" | "islandDisplays" | "lastUpdateCheckMs">>;
+export type SettingsPatch = Partial<Omit<Settings, "petX" | "petY" | "islandDisplays" | "lastUpdateCheckMs" | "systemLanguage">>;
 
 export interface SettingsView extends Settings {
   revision: number;

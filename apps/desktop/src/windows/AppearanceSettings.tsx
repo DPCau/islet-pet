@@ -1,3 +1,4 @@
+import { useTranslation } from "../lib/useLocalization";
 import type { Appearance } from "../lib/types";
 import { CheckIcon } from "../components/Icons";
 
@@ -24,10 +25,11 @@ export function AppearanceSettings({ value, onChange, disabled }: {
   onChange: (value: Appearance) => void;
   disabled: boolean;
 }) {
+  const { t } = useTranslation();
   return (
     <section className="section">
-      <div className="section-label">外观</div>
-      <div className="appearance-options" role="group" aria-label="设置窗口外观">
+      <div className="section-label">{t("外观")}</div>
+      <div className="appearance-options" role="group" aria-label={t("设置窗口外观")}>
         {options.map(([mode, label]) => (
           <button key={mode} type="button" className="appearance-option" disabled={disabled}
             aria-pressed={mode === value} onClick={() => onChange(mode)}>
@@ -35,7 +37,7 @@ export function AppearanceSettings({ value, onChange, disabled }: {
               <Preview dark={mode === "dark"} />
               {mode === "auto" && <Preview dark />}
             </span>
-            <span className="appearance-label">{label}{mode === "auto" && <small>跟随系统</small>}
+            <span className="appearance-label">{t(label)}{mode === "auto" && <small>{t("跟随系统")}</small>}
               {mode === value && <CheckIcon />}
             </span>
           </button>

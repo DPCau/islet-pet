@@ -265,6 +265,12 @@ pub struct PromptOption {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct PendingPrompt {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub title_generated: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub question_generated: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub options_generated: bool,
     pub event_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_app: Option<String>,
@@ -685,6 +691,10 @@ pub struct InteractionAck {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Session {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub activity_generated: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub message_generated: bool,
     pub id: String,
     pub host: HostId,
     pub surface: Surface,
@@ -711,6 +721,8 @@ impl Session {
     fn expire_prompt(&mut self) {
         self.pending = None;
         self.status = SessionStatus::Working;
+        self.activity_generated = true;
+        self.message_generated = true;
         self.activity = Some("请求已超时".to_string());
         self.message = Some("等待超时".to_string());
     }
@@ -742,6 +754,8 @@ impl PetMood {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PetView {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bubble_generated: bool,
     pub mood: PetMood,
     pub animation: String,
     pub bubble: Option<String>,
@@ -751,6 +765,8 @@ pub struct PetView {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ActivityItem {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub text_generated: bool,
     pub id: String,
     pub ts: i64,
     pub host: HostId,
@@ -865,8 +881,10 @@ impl CoreState {
                     cwd: event.cwd.clone(),
                     status: SessionStatus::Idle,
                     activity: None,
+                    activity_generated: false,
                     progress: None,
                     message: None,
+                    message_generated: false,
                     pending: None,
                     started_at: now_ms,
                     last_event_at: now_ms,
@@ -900,24 +918,30 @@ impl CoreState {
             EventKind::SessionStarted => {
                 session.ended = false;
                 session.status = SessionStatus::Idle;
+                session.activity_generated = false;
                 session.activity = None;
                 session.progress = None;
                 session.pending = None;
+                session.message_generated = false;
                 session.message = summary.clone();
             }
             EventKind::SessionEnded => {
                 session.ended = true;
                 session.status = SessionStatus::Ended;
                 session.pending = None;
+                session.activity_generated = false;
                 session.activity = None;
+                session.message_generated = false;
                 session.message = summary.clone();
             }
             EventKind::PromptSubmitted => {
                 session.ended = false;
                 session.status = SessionStatus::Working;
                 session.pending = None;
+                session.activity_generated = false;
                 session.activity = None;
                 session.progress = Some(0.0);
+                session.message_generated = false;
                 session.message = summary.clone();
             }
             EventKind::ActivityStarted => {
@@ -925,12 +949,18 @@ impl CoreState {
                     session.status = SessionStatus::Working;
                     session.pending = None;
                 }
+                session.activity_generated = false;
                 session.activity = summary.clone();
+                session.message_generated = false;
                 session.message = summary.clone();
             }
             EventKind::ActivityFinished => {
                 if matches!(session.status, SessionStatus::Working) {
+                    session.activity_generated = false;
                     session.activity = None;
+                }
+                if summary.is_some() {
+                    session.message_generated = false;
                 }
                 session.message = summary.clone().or_else(|| session.message.clone());
             }
@@ -943,6 +973,7 @@ impl CoreState {
                     session.status = SessionStatus::Working;
                 }
                 if let Some(label) = summary.clone() {
+                    session.activity_generated = false;
                     session.activity = Some(label);
                 }
             }
@@ -950,6 +981,7 @@ impl CoreState {
                 if let Some(p) = pending {
                     session.pending = Some(p);
                     session.status = SessionStatus::WaitingInput;
+                    session.message_generated = true;
                     session.message = Some("等待你的回答".to_string());
                     let count = self.unread.entry(key.clone()).or_default();
                     *count = count.saturating_add(1);
@@ -959,6 +991,7 @@ impl CoreState {
                 if let Some(p) = pending {
                     session.pending = Some(p);
                     session.status = SessionStatus::WaitingPermission;
+                    session.message_generated = true;
                     session.message = Some("等待你的授权".to_string());
                     let count = self.unread.entry(key.clone()).or_default();
                     *count = count.saturating_add(1);
@@ -966,9 +999,11 @@ impl CoreState {
             }
             EventKind::TurnCompleted => {
                 session.pending = None;
+                session.activity_generated = false;
                 session.activity = None;
                 session.progress = Some(1.0);
                 session.status = SessionStatus::Idle;
+                session.message_generated = false;
                 session.message = summary.clone();
                 if !session.ended {
                     self.celebration = Some(Celebration {
@@ -985,20 +1020,25 @@ impl CoreState {
             }
             EventKind::TurnCancelled => {
                 session.pending = None;
+                session.activity_generated = false;
                 session.activity = None;
                 session.progress = None;
                 session.status = SessionStatus::Idle;
+                session.message_generated = summary.is_none();
                 session.message = summary.clone().or(Some("任务已中止".to_string()));
             }
             EventKind::TurnFailed => {
                 session.pending = None;
+                session.activity_generated = false;
                 session.activity = None;
                 session.status = SessionStatus::Failed;
+                session.message_generated = summary.is_none();
                 session.message = summary.clone().or(Some("任务失败".to_string()));
                 let count = self.unread.entry(key).or_default();
                 *count = count.saturating_add(1);
             }
             EventKind::Notice => {
+                session.message_generated = false;
                 session.message = summary.clone();
             }
             EventKind::Heartbeat => {}
@@ -1028,6 +1068,7 @@ impl CoreState {
                 session_id: event.session_id.clone(),
                 kind: event.kind,
                 text,
+                text_generated: summary.is_none(),
                 title: event.title.clone(),
             });
             while self.recent.len() > RECENT_LIMIT {
@@ -1055,6 +1096,8 @@ impl CoreState {
             let kind = prompt.kind;
             session.pending = None;
             session.status = SessionStatus::Working;
+            session.activity_generated = true;
+            session.message_generated = false;
             session.activity = Some(if kind == EventKind::PermissionRequested {
                 if answer.get("decision").and_then(Value::as_str) == Some("allow") {
                     "已提交本次授权".to_string()
@@ -1142,8 +1185,10 @@ impl CoreState {
                     cwd: None,
                     status: SessionStatus::Idle,
                     activity: None,
+                    activity_generated: false,
                     progress: None,
                     message: None,
+                    message_generated: false,
                     pending: None,
                     started_at: now_ms,
                     last_event_at: now_ms,
@@ -1423,6 +1468,7 @@ impl CoreState {
                     mood: PetMood::Waiting,
                     animation: PetMood::Waiting.animation().to_string(),
                     bubble: Some(pending.title.clone()),
+                    bubble_generated: pending.title_generated,
                     host: Some(session.host),
                 };
             }
@@ -1431,6 +1477,7 @@ impl CoreState {
                     mood: PetMood::Waiting,
                     animation: PetMood::Waiting.animation().to_string(),
                     bubble: Some("请求你的授权".to_string()),
+                    bubble_generated: true,
                     host: Some(session.host),
                 };
             }
@@ -1439,6 +1486,7 @@ impl CoreState {
                     mood: PetMood::Waiting,
                     animation: PetMood::Waiting.animation().to_string(),
                     bubble: Some("需要你的回答".to_string()),
+                    bubble_generated: true,
                     host: Some(session.host),
                 };
             }
@@ -1447,6 +1495,7 @@ impl CoreState {
                     mood: PetMood::Failed,
                     animation: PetMood::Failed.animation().to_string(),
                     bubble: session.message.clone(),
+                    bubble_generated: session.message_generated,
                     host: Some(session.host),
                 };
             }
@@ -1455,6 +1504,11 @@ impl CoreState {
                     mood: PetMood::Working,
                     animation: PetMood::Working.animation().to_string(),
                     bubble: session.activity.clone().or_else(|| session.message.clone()),
+                    bubble_generated: if session.activity.is_some() {
+                        session.activity_generated
+                    } else {
+                        session.message_generated
+                    },
                     host: Some(session.host),
                 };
             }
@@ -1468,6 +1522,7 @@ impl CoreState {
                     mood: PetMood::Celebrating,
                     animation: PetMood::Celebrating.animation().to_string(),
                     bubble: celebration.message.clone().or(Some("完成啦！".to_string())),
+                    bubble_generated: celebration.message.is_none(),
                     host: Some(celebration.host),
                 };
             }
@@ -1475,6 +1530,7 @@ impl CoreState {
                 mood: PetMood::Idle,
                 animation: PetMood::Idle.animation().to_string(),
                 bubble: None,
+                bubble_generated: false,
                 host: Some(session.host),
             };
         }
@@ -1482,6 +1538,7 @@ impl CoreState {
             mood: PetMood::Idle,
             animation: PetMood::Idle.animation().to_string(),
             bubble: None,
+            bubble_generated: false,
             host: None,
         }
     }
@@ -1512,18 +1569,19 @@ impl CoreState {
         }
         let p = &event.payload;
         let is_question = event.kind == EventKind::QuestionRequested;
-        let question = s(p, "question")
+        let supplied_question = s(p, "question")
             .or_else(|| s(p, "message"))
             .or_else(|| s(p, "tool"))
             .or_else(|| s(p, "action"))
-            .or_else(|| event.title.clone())
-            .unwrap_or_else(|| {
-                if is_question {
-                    "需要你的回答".to_string()
-                } else {
-                    "请求你的授权".to_string()
-                }
-            });
+            .or_else(|| event.title.clone());
+        let question_generated = supplied_question.is_none();
+        let question = supplied_question.unwrap_or_else(|| {
+            if is_question {
+                "需要你的回答".to_string()
+            } else {
+                "请求你的授权".to_string()
+            }
+        });
         let title = event.title.clone().unwrap_or_else(|| {
             if is_question {
                 "需要你的回答".to_string()
@@ -1557,7 +1615,8 @@ impl CoreState {
                 }
             }
         }
-        if options.is_empty() && !is_question {
+        let options_generated = options.is_empty() && !is_question;
+        if options_generated {
             options = vec![
                 PromptOption {
                     label: "允许".to_string(),
@@ -1577,8 +1636,11 @@ impl CoreState {
             source_app: s(p, "sourceApp").filter(|app| app.len() <= 128),
             kind: event.kind,
             title,
+            title_generated: event.title.is_none(),
             question,
+            question_generated,
             options,
+            options_generated,
             multi_select: p
                 .get("multiSelect")
                 .and_then(Value::as_bool)
@@ -1655,6 +1717,25 @@ fn default_activity_text(kind: &EventKind) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn generated_text_provenance_does_not_mark_identical_host_text() {
+        let mut core = CoreState::new();
+        core.apply(ev("a", EventKind::TurnFailed, json!({})), 10);
+        let snap = core.snapshot(10);
+        assert!(snap.sessions[0].message_generated);
+        assert!(snap.pet.bubble_generated);
+        assert!(snap.recent[0].text_generated);
+        core.apply(
+            ev("b", EventKind::TurnFailed, json!({"message":"任务失败"})),
+            11,
+        );
+        let snap = core.snapshot(11);
+        assert!(!snap.sessions[0].message_generated);
+        assert!(!snap.pet.bubble_generated);
+        assert!(!snap.recent[1].text_generated);
+        assert_eq!(snap.pet.bubble.as_deref(), Some("任务失败"));
+    }
 
     fn ev(id: &str, kind: EventKind, payload: Value) -> NormalizedEvent {
         NormalizedEvent {

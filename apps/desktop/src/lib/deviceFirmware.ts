@@ -43,13 +43,13 @@ export const FIRMWARE_ACTION_LABEL: Record<FirmwareAction, string> = {
   cancel: "取消模拟",
 };
 
-export function firmwareDetails(status: FirmwareStatus) {
+export function firmwareDetails(status: FirmwareStatus, t: import("./i18n").Translator = (key, ...args) => key.replace(/\{(\d+)\}/g, (_, i) => String(args[Number(i)]))) {
   const progress = status.phase === "transferring" || status.phase === "paused"
     ? ` · ${status.progress}%`
     : "";
-  const orientation = status.layout === "landscape" ? "横屏" : status.layout;
+  const orientation = status.layout === "landscape" ? t("横屏") : status.layout;
   return {
-    title: PHASE_LABEL[status.phase] + progress,
-    version: `${status.board} · ${orientation} · 当前 ${status.currentVersion} → 目标 ${status.targetVersion}`,
+    title: t(PHASE_LABEL[status.phase]) + progress,
+    version: t("{0} · {1} · 当前 {2} → 目标 {3}", status.board, orientation, status.currentVersion, status.targetVersion),
   };
 }

@@ -1,6 +1,7 @@
 //! Persistent preferences, stored at `~/.islet-pet/settings.json`.
 
 use crate::display::IslandDisplaySettings;
+use crate::locale::{self, Language};
 use crate::updates::UpdateProxy;
 use islet_core::HostId;
 use serde::{Deserialize, Serialize};
@@ -83,6 +84,8 @@ pub fn host_home() -> PathBuf {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
+    #[serde(deserialize_with = "locale::deserialize_saved_language")]
+    pub language: Language,
     pub appearance: Appearance,
     pub update_proxy: UpdateProxy,
     pub update_channel: UpdateChannel,
@@ -117,6 +120,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            language: Language::System,
             appearance: Appearance::Auto,
             update_proxy: UpdateProxy::default(),
             update_channel: UpdateChannel::Stable,
@@ -190,6 +194,7 @@ impl Settings {
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SettingsPatch {
+    pub language: Option<Language>,
     pub appearance: Option<Appearance>,
     pub update_proxy: Option<UpdateProxy>,
     pub update_channel: Option<UpdateChannel>,
@@ -227,6 +232,7 @@ impl SettingsPatch {
             )* };
         }
         update_fields!(
+            language,
             appearance,
             update_proxy,
             update_channel,
@@ -261,6 +267,7 @@ impl SettingsPatch {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsView {
+    pub system_language: Language,
     pub revision: u64,
     #[serde(flatten)]
     pub settings: Settings,
@@ -290,6 +297,7 @@ impl SettingsStore {
             path,
             inner: Mutex::new(SettingsView {
                 revision: 1,
+                system_language: locale::system_language(),
                 settings,
             }),
         }
@@ -375,6 +383,41 @@ pub struct RuntimeInfo {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn language_defaults_persists_and_does_not_reset_other_preferences() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        for old in [
+            json!({"petEnabled": false}),
+            json!({"petEnabled": false, "language": "future"}),
+        ] {
+            fs::write(&path, old.to_string()).unwrap();
+            let store = SettingsStore::load(dir.path());
+            assert_eq!(store.get().settings.language, Language::System);
+            assert!(!store.get().settings.pet_enabled);
+            for language in ["en", "zh-CN", "zh-TW", "ja", "system"] {
+                let updated = store
+                    .patch(serde_json::from_value(json!({"language":language})).unwrap())
+                    .unwrap();
+                let value = serde_json::to_value(updated).unwrap();
+                assert_eq!(value["language"], language);
+                assert_ne!(value["systemLanguage"], "system");
+                let saved: serde_json::Value =
+                    serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+                assert_eq!(saved["language"], language);
+                assert!(saved.get("systemLanguage").is_none());
+                assert_eq!(saved["petEnabled"], false);
+                assert_eq!(
+                    SettingsStore::load(dir.path()).get().settings.language,
+                    store.get().settings.language
+                );
+            }
+            assert!(
+                serde_json::from_value::<SettingsPatch>(json!({"language":"invalid"})).is_err()
+            );
+        }
+    }
 
     #[test]
     fn pet_fonts_migrate_clamp_and_save_independently() {

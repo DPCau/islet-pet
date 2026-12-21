@@ -474,16 +474,23 @@ impl Overlay {
             icon.setAlphaValue(content.opacity);
         }
         let layout = LabelLayout {
-            left: if content.group.label.is_empty() {
-                "待命中"
-            } else {
-                content.group.label
-            }
-            .into(),
-            right: if content.group.meta.is_empty() {
+            left: settings
+                .language
+                .text(if content.group.label.is_empty() {
+                    "待命中"
+                } else {
+                    content.group.label
+                })
+                .into(),
+            right: if let Some(count) = content.group.count {
+                settings
+                    .language
+                    .text("{0} 项")
+                    .replace("{0}", &count.to_string())
+            } else if content.group.meta.is_empty() {
                 "⌄".into()
             } else {
-                content.group.meta.clone()
+                settings.language.text(&content.group.meta).into()
             },
             columns,
             hosts: content

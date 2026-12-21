@@ -89,15 +89,24 @@ fn change_policy(
 }
 
 #[cfg(target_os = "macos")]
-fn authorize(allow: bool) -> Result<(), String> {
-    // On recent macOS this only exposes the choice in System Settings. No shell input from IPC.
-    let script = if allow {
-        r#"do shell script "/usr/sbin/spctl --global-disable" with prompt "允许在系统设置中选择任何来源，会影响整台 Mac 的应用安全。" with administrator privileges"#
+fn authorize(allow: bool, language: crate::locale::Language) -> Result<(), String> {
+    // Only the fixed command and a trusted catalog string reach AppleScript.
+    let (command, prompt) = if allow {
+        (
+            "/usr/sbin/spctl --global-disable",
+            "允许在系统设置中选择任何来源，会影响整台 Mac 的应用安全。",
+        )
     } else {
-        r#"do shell script "/usr/sbin/spctl --global-enable" with prompt "在这台 Mac 上重新启用 Gatekeeper。" with administrator privileges"#
+        (
+            "/usr/sbin/spctl --global-enable",
+            "在这台 Mac 上重新启用 Gatekeeper。",
+        )
     };
+    let prompt = serde_json::to_string(language.text(prompt)).expect("string serialization");
+    let script =
+        format!("do shell script \"{command}\" with prompt {prompt} with administrator privileges");
     let out = Command::new("/usr/bin/osascript")
-        .args(["-e", script])
+        .args(["-e", &script])
         .output()
         .map_err(|_| "无法请求系统授权。")?;
     if out.status.success() {
@@ -126,9 +135,14 @@ pub async fn set_gatekeeper_allow_all(
         .try_read()
         .map_err(|_| "正在安装更新。")?;
     #[cfg(target_os = "macos")]
-    return tokio::task::spawn_blocking(move || change_policy(allow, status, authorize))
+    {
+        let language = state.settings.get().settings.language;
+        return tokio::task::spawn_blocking(move || {
+            change_policy(allow, status, |allow| authorize(allow, language))
+        })
         .await
         .map_err(|_| "系统授权中断。")?;
+    }
     #[cfg(not(target_os = "macos"))]
     {
         let _ = allow;

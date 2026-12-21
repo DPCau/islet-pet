@@ -1,5 +1,7 @@
 # 架构与事件协议
 
+**简体中文** · [English](architecture.en.md) · [繁體中文](architecture.zh-TW.md) · [日本語](architecture.ja.md)
+
 本文说明当前源码的架构和本地 HTTP 接口。已发布版本的安装与兼容性见 [README](../README.md)。
 
 ## 组件与数据流

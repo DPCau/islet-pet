@@ -1,5 +1,9 @@
 # Islet Pet 伴侣设备协议
 
+**简体中文** · [English](device-protocol.en.md) · [繁體中文](device-protocol.zh-TW.md) · [日本語](device-protocol.ja.md)
+
+[返回首页](../README.md)
+
 协议 v1 通过桌面侧 `DeviceManager` 同步宠物状态、活跃会话数和未读数。v2 在 TLS 连接中传输宠物资源和待办，v3 增加八来源统计、宿主预检、筛选和倒计时。
 
 桌面「设置 → 设备」可扫描、选择和显式连接一个设备。P4 固件提供协议服务、分片接收与 ACK indication。v1 已在 macOS 与 Waveshare ESP32-P4-WIFI6-Touch-LCD-4.3 上验证首次配对、受保护的订阅、板端应用状态快照，以及重连后补发当前状态。v1 实板链路启用了 `state.snapshot` 和 `state.ack`。[固件说明](../firmware/esp32-p4-companion/README.md)列出了复验步骤。

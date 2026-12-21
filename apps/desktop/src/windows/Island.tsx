@@ -1,4 +1,6 @@
 /// <reference types="vite/client" />
+import { translateDiagnostic } from "../lib/i18n";
+import { useTranslation } from "../lib/useLocalization";
 import { listen } from "@tauri-apps/api/event";
 import type { BoardHandoff } from "../lib/types";
 import { useEffect, useRef, useState } from "react";
@@ -60,9 +62,9 @@ function statusClass(session?: Session): "idle" | "working" | "waiting" | "faile
   return "idle";
 }
 
-function fmtTime(ts: number): string {
+function fmtTime(ts: number, locale: string): string {
   try {
-    return new Intl.DateTimeFormat("zh-CN", {
+    return new Intl.DateTimeFormat(locale, {
       hour: "2-digit",
       minute: "2-digit",
       hour12: false,
@@ -99,6 +101,7 @@ function CollapsedIsland({ status, hidden, onExpand }: {
   hidden: boolean;
   onExpand: () => void;
 }) {
+  const { t } = useTranslation();
   const { settings } = useSettings();
   const both = Boolean(status?.work && status?.pending);
   const seen = useRef<string[]>([]);
@@ -129,18 +132,18 @@ function CollapsedIsland({ status, hidden, onExpand }: {
   const hosts = settings.islandShowAgentIcons
     ? (group?.hosts ?? []).filter((host) => settings.islandIconHosts.includes(host))
     : [];
-  const label = group?.label ?? "待命中";
-  const meta = group?.meta ?? "⌄";
+  const label = t(group?.label || "待命中");
+  const meta = group?.count != null ? t("{0} 项", group.count) : t(group?.meta || "⌄");
   const pendingDot = showingWork && Boolean(status?.pending);
   return (
     <div className="island-window" hidden={hidden} data-motion={settings.islandMotion}>
       <button type="button" className="island-collapsed" onClick={onExpand}
-        aria-label={["展开灵动岛", label, pendingDot && "有待处理请求"].filter(Boolean).join("，")}>
+        aria-label={[t("展开灵动岛"), label, pendingDot && t("有待处理请求")].filter(Boolean).join("，")}>
         <span className="island-collapsed-status" key={label} data-motion={settings.islandMotion}>
           {hosts.length > 0 && (
             <span className="island-agent-icons">
               {hosts.map((host) => (
-                <img key={host} alt={HOST_LABEL[host]} src={agentIcon(host)} width={16} height={16} />
+                <img key={host} alt={host === "generic" ? t("通用 Agent") : HOST_LABEL[host]} src={agentIcon(host)} width={16} height={16} />
               ))}
             </span>
           )}
@@ -156,6 +159,7 @@ function CollapsedIsland({ status, hidden, onExpand }: {
 }
 
 export function Island() {
+  const { t, locale } = useTranslation();
   const { snapshot, error } = useSnapshot();
   const native = nativeMacWindows();
   const { settings } = useSettings();
@@ -209,6 +213,10 @@ export function Island() {
   const toastTimer = useRef<number | undefined>(undefined);
 
   const active = snapshot.sessions[0];
+  const isDemo = (session?: Session) => session?.host === "codex" && session.id === snapshot.demoSessionId;
+  const displayText = (value: string | undefined, generated?: boolean, session?: Session) =>
+    value && (generated || isDemo(session) ? t(value) : value);
+  const hostName = (host: Session["host"]) => host === "generic" ? t("通用 Agent") : HOST_LABEL[host];
   const handoffKey = handoff ? requestKey(handoff.host, handoff.sessionId, handoff.id, handoff.createdAt) : "";
   const sessionPromptKey = (session: Session) => session.pending
     ? requestKey(session.host, session.id, session.pending.eventId, session.pending.createdAt) : "";
@@ -312,7 +320,7 @@ export function Island() {
   const answer = async (prompt: PendingPrompt, value: unknown) => {
     setBusy(prompt.eventId);
     try {
-      if (!await api.answer(prompt.eventId, value)) throw new Error("这项请求已结束或无法回传");
+      if (!await api.answer(prompt.eventId, value)) throw new Error(t("这项请求已结束或无法回传"));
       changeLegacy(() => EMPTY_LEGACY_DRAFT);
     } catch (e) {
       showToast(String(e));
@@ -357,7 +365,7 @@ export function Island() {
     }
   };
 
-  const collapseText = pendingInteraction || pending ? "待处理" : active ? STATUS_LABEL[active.status] : "待命中";
+  const collapseText = pendingInteraction || pending ? t("待处理") : active ? t(STATUS_LABEL[active.status]) : t("待命中");
 
   const progress = active ? progressText(active) : null;
   const showIndeterminate = active?.status === "working" && active.progress == null;
@@ -375,8 +383,8 @@ export function Island() {
               height: presentation.headerHeight,
               gridTemplateColumns: [presentation.cameraLeft + "px", (presentation.cameraRight - presentation.cameraLeft) + "px", "minmax(0, 1fr)"].join(" "),
             }}>
-              <span className="island-menu-status" title={headerSession?.title}>
-                {focusedHost ? HOST_LABEL[focusedHost] : collapseText}
+              <span className="island-menu-status" title={displayText(headerSession?.title, false, headerSession)}>
+                {focusedHost ? hostName(focusedHost) : collapseText}
               </span>
               <span aria-hidden="true" />
             </div>
@@ -386,23 +394,23 @@ export function Island() {
             <div className="island-header-main">
               <div className="island-header-title">
                 {headerSession
-                  ? headerSession.title || headerSession.activity || "AI 会话"
+                  ? displayText(headerSession.title, false, headerSession) || displayText(headerSession.activity, headerSession.activityGenerated, headerSession) || t("AI 会话")
                   : "Islet Pet"}
               </div>
               <div className="island-header-sub">
                 {headerSession ? (
                   <>
-                    <span className="host-chip">{HOST_LABEL[headerSession.host]}</span>
+                    <span className="host-chip">{hostName(headerSession.host)}</span>
                     <span>{SURFACE_LABEL[headerSession.surface] ?? headerSession.surface}</span>
                     <span>·</span>
-                    <span>{STATUS_LABEL[headerSession.status]}</span>
+                    <span>{t(STATUS_LABEL[headerSession.status])}</span>
                   </>
                 ) : (
-                  <span>{pendingInteraction ? "待处理" : "灵动岛与桌宠"}</span>
+                  <span>{pendingInteraction ? t("待处理") : t("灵动岛与桌宠")}</span>
                 )}
               </div>
             </div>
-            {!native && <button type="button" className="icon-btn" onClick={collapse} aria-label="收起">
+            {!native && <button type="button" className="icon-btn" onClick={collapse} aria-label={t("收起")}>
               <ChevronUp />
             </button>}
           </div>
@@ -423,39 +431,39 @@ export function Island() {
                   onError={showToast}
                 />
               ) : pending ? (
-                <div className="prompt-card" role="alertdialog" aria-label={pending.title}>
+                <div className="prompt-card" role="alertdialog" aria-label={displayText(pending.title, pending.titleGenerated, pendingSession)}>
                   <div className="prompt-eyebrow">
                     {pending.kind === "question.requested" ? <ChatIcon /> : <ShieldIcon />}
-                    {pending.kind === "question.requested" ? "需要你的回答" : "请求你的授权"}
+                    {pending.kind === "question.requested" ? t("需要你的回答") : t("请求你的授权")}
                   </div>
-                  <div className="prompt-question">{pending.question}</div>
+                  <div className="prompt-question">{displayText(pending.question, pending.questionGenerated, pendingSession)}</div>
                   {!replyable && (
                     <div className="prompt-options">
                       {pending.kind === "question.requested" && pending.options.map((option, index) => (
                         <div key={index} className="prompt-option">
-                          <span className="prompt-option-label">{option.label}</span>
-                          {option.description && <span className="prompt-option-desc">{option.description}</span>}
+                          <span className="prompt-option-label">{displayText(option.label, pending.optionsGenerated, pendingSession)}</span>
+                          {option.description && <span className="prompt-option-desc">{displayText(option.description, false, pendingSession)}</span>}
                         </div>
                       ))}
                       <button type="button" className="ghost-btn primary"
                         onClick={() => void api.openPromptSource(pending.eventId).catch((error) => showToast(String(error)))}>
-                        打开{pendingSession?.host && pendingSession.host !== "generic" ? HOST_LABEL[pendingSession.host] : "来源应用"}
+                        {t("打开{0}", pendingSession?.host && pendingSession.host !== "generic" ? HOST_LABEL[pendingSession.host] : t("来源应用"))}
                       </button>
                     </div>
                   )}
                   {replyable && <>
                   {board.length > 0 && <div className="interaction-note">
-                    <p>板端选择：{board.join("、")}</p>
-                    <button type="button" className="ghost-btn" onClick={() => changeLegacy((draft) => ({ ...draft, board: [] }))}>保留电脑草稿</button>
+                    <p>{t("板端选择：")}{board.join("、")}</p>
+                    <button type="button" className="ghost-btn" onClick={() => changeLegacy((draft) => ({ ...draft, board: [] }))}>{t("保留电脑草稿")}</button>
                     {pending.multiSelect && <button type="button" className="ghost-btn"
-                      onClick={() => changeLegacy((draft) => ({ other: "", multi: draft.board, board: [] }))}>采用板端选择</button>}
+                      onClick={() => changeLegacy((draft) => ({ other: "", multi: draft.board, board: [] }))}>{t("采用板端选择")}</button>}
                   </div>}
                   <div className="prompt-options">
                     {pending.options.map((option, index) => {
                       const selected = multi.includes(option.label);
                       return (
                         <button
-                          key={`${option.label}-${index}`}
+                          key={`${displayText(option.label, pending.optionsGenerated, pendingSession)}-${index}`}
                           type="button"
                           className="prompt-option"
                           style={selected ? { borderColor: "var(--accent)", background: "rgba(130,170,255,.1)" } : undefined}
@@ -464,10 +472,10 @@ export function Island() {
                         >
                           <span className="prompt-option-label">
                             <span className="prompt-option-key">{index + 1}</span>
-                            {option.label}
+                            {displayText(option.label, pending.optionsGenerated, pendingSession)}
                           </span>
                           {option.description && (
-                            <span className="prompt-option-desc">{option.description}</span>
+                            <span className="prompt-option-desc">{displayText(option.description, false, pendingSession)}</span>
                           )}
                         </button>
                       );
@@ -481,7 +489,7 @@ export function Island() {
                         disabled={multi.length === 0 || busy === pending.eventId}
                         onClick={() => submitMulti(pending)}
                       >
-                        提交选择（{multi.length}）
+                        {t("提交选择（{0}）", multi.length)}
                       </button>
                     </div>
                   )}
@@ -499,13 +507,12 @@ export function Island() {
                           const text = event.target.value;
                           changeLegacy((draft) => ({ ...draft, other: text }));
                         }}
-                        placeholder="或者输入其他回答…"
+                        placeholder={t("或者输入其他回答…")}
                         maxLength={300}
-                        aria-label="其他回答"
+                        aria-label={t("其他回答")}
                       />
                       <button type="submit" disabled={!other.trim() || busy === pending.eventId}>
-                        发送
-                      </button>
+                        {t("发送")}</button>
                     </form>
                   )}
                   </>}
@@ -529,18 +536,18 @@ export function Island() {
                       }`}
                     >
                       {active.status === "working"
-                        ? "正在进行"
+                        ? t("正在进行")
                         : active.status === "failed"
-                          ? "任务失败"
+                          ? t("任务失败")
                           : active.status === "idle"
-                            ? "已就绪"
-                            : STATUS_LABEL[active.status]}
+                            ? t("已就绪")
+                            : t(STATUS_LABEL[active.status])}
                     </span>
                     {progress && <span className="state-time">{progress}</span>}
-                    {!progress && <span className="state-time">{fmtTime(active.lastEventAt)}</span>}
+                    {!progress && <span className="state-time">{fmtTime(active.lastEventAt, locale)}</span>}
                   </div>
                   <div className="state-message">
-                    {active.activity || active.message || active.title || "等待下一步指令"}
+                    {displayText(active.activity, active.activityGenerated, active) || displayText(active.message, active.messageGenerated, active) || displayText(active.title, false, active) || t("等待下一步指令")}
                   </div>
                   {active.cwd && (
                     <div className="state-cwd" title={active.cwd}>
@@ -562,20 +569,20 @@ export function Island() {
                   <div className="empty-orb">
                     <SparkleIcon />
                   </div>
-                  <div className="empty-title">{error ? "暂时连接不到本地服务" : "暂无进行中的任务"}</div>
+                  <div className="empty-title">{error ? t("暂时连接不到本地服务") : t("暂无进行中的任务")}</div>
                   <div className="empty-sub">
                     {error
-                      ? "请从桌面应用中打开这个窗口。"
-                      : "没有 AI 在忙。可以先去「设置 → 接入」勾选宿主，或者用下面的演示看看灵动岛的样子。"}
+                      ? t("请从桌面应用中打开这个窗口。")
+                      : t("没有 AI 在忙。可以先去「设置 → 接入」勾选宿主，或者用下面的演示看看灵动岛的样子。")}
                   </div>
                   <div className="demo-row">
                     {(
                       [
-                        ["开始任务", "prompt"],
-                        ["提问", "question"],
-                        ["授权", "permission"],
-                        ["完成", "complete"],
-                        ["失败", "fail"],
+                        [t("开始任务"), "prompt"],
+                        [t("提问"), "question"],
+                        [t("授权"), "permission"],
+                        [t("完成"), "complete"],
+                        [t("失败"), "fail"],
                       ] as const
                     ).map(([label, kind]) => (
                       <button
@@ -594,8 +601,8 @@ export function Island() {
               {snapshot.recent.length > 0 && (
                 <div className="timeline">
                   <div className="timeline-head">
-                    <span className="timeline-title">最近动态</span>
-                    <span className="timeline-count">{snapshot.recent.length} 条</span>
+                    <span className="timeline-title">{t("最近动态")}</span>
+                    <span className="timeline-count">{t("{0} 条", snapshot.recent.length)}</span>
                   </div>
                   {snapshot.recent
                     .slice(-4)
@@ -603,8 +610,8 @@ export function Island() {
                     .map((item) => (
                       <div className="timeline-row" key={item.id}>
                         <span className={`timeline-dot ${timelineClass(item)}`} />
-                        <span className="timeline-text">{item.text}</span>
-                        <span className="timeline-time">{fmtTime(item.ts)}</span>
+                        <span className="timeline-text">{item.textGenerated || (item.host === "codex" && item.sessionId === snapshot.demoSessionId) ? t(item.text) : item.text}</span>
+                        <span className="timeline-time">{fmtTime(item.ts, locale)}</span>
                       </div>
                     ))}
                 </div>
@@ -619,8 +626,7 @@ export function Island() {
               onClick={() => void api.openSettings().catch((e) => showToast(String(e)))}
             >
               <SettingsIcon />
-              设置
-            </button>
+              {t("设置")}</button>
             {active && active.id === snapshot.demoSessionId && active.host === "codex" && (
               <button
                 type="button"
@@ -628,8 +634,7 @@ export function Island() {
                 onClick={() => void api.demo("progress").catch((e) => showToast(String(e)))}
               >
                 <SparkleIcon />
-                演示推进
-              </button>
+                {t("演示推进")}</button>
             )}
             <span className="footer-spacer" />
             {showCollapseButton && <button
@@ -637,11 +642,10 @@ export function Island() {
               className="ghost-btn primary"
               onClick={collapse}
             >
-              收起
-            </button>}
+              {t("收起")}</button>}
           </div>
         </div>
-        {toast && <div className="toast error">{toast}</div>}
+        {toast && <div className="toast error">{translateDiagnostic(t, toast)}</div>}
       </div>
     </>
   );

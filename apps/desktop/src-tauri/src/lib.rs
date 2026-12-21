@@ -7,6 +7,7 @@ mod ingress;
 #[cfg(any(target_os = "macos", test))]
 mod island_animation;
 mod island_status;
+mod locale;
 mod macos_security;
 #[cfg(target_os = "macos")]
 mod macos_windows;
@@ -506,6 +507,15 @@ fn apply_dock_policy(app: &AppHandle, retries: u8) {
     }
 }
 
+fn apply_language(app: &AppHandle, language: locale::Language) {
+    if let Some(window) = app.get_webview_window("settings") {
+        let _ = window.set_title(&format!("Islet Pet · {}", language.text("设置")));
+    }
+    if let Some(window) = app.get_webview_window("pet") {
+        let _ = window.set_title(&format!("Islet Pet · {}", language.text("桌宠窗口")));
+    }
+}
+
 #[tauri::command]
 fn save_settings(
     app: AppHandle,
@@ -522,6 +532,7 @@ fn save_settings(
         || patch.auto_update_check.is_some();
     let revoke_rpc = patch.codex_app_server_interactions == Some(false);
     let changes_appearance = patch.appearance.is_some();
+    let changes_language = patch.language.is_some();
     #[cfg(target_os = "macos")]
     let changes_dock = patch.dock_visible.is_some();
     let changes_menu_bar = patch.menu_bar_icon.is_some();
@@ -534,6 +545,9 @@ fn save_settings(
         .map_err(|error| error.to_string())?;
     if update_preferences {
         state.updates.preferences_changed();
+    }
+    if changes_language {
+        apply_language(&app, saved.settings.language);
     }
     if changes_appearance {
         apply_appearance(&app, saved.settings.appearance);
@@ -921,6 +935,7 @@ pub fn run() {
             let store = SettingsStore::load(&data_dir);
             let initial_settings = store.get().settings;
             apply_appearance(app.handle(), initial_settings.appearance);
+            apply_language(app.handle(), initial_settings.language);
             let (listener, port) = ingress::bind(initial_settings.ingress_port)?;
             let token = ingress::new_token();
             let runtime = RuntimeInfo {

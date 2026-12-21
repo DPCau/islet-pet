@@ -112,38 +112,24 @@ export function latestResolvedInteraction(
     .sort((a, b) => b.createdAt - a.createdAt || b.id.localeCompare(a.id))[0];
 }
 
-export function interactionStatusCopy(interaction: Interaction, hostLabel = "宿主"): {
+export function interactionStatusCopy(interaction: Interaction, hostLabel = "宿主", t: import("./i18n").Translator = (key, ...args) => key.replace(/\{(\d+)\}/g, (_, i) => String(args[Number(i)]))): {
   eyebrow: string;
   message: string;
 } {
   const host = hostLabel;
+  const permission = interaction.kind === "permission";
   switch (interaction.state) {
     case "answered":
-      return {
-        eyebrow: "等待宿主确认",
-        message: `${host} 已收到你的${interaction.kind === "permission" ? "决定" : "回答"}，正在等待确认…`,
-      };
+      return { eyebrow: t("等待宿主确认"), message: permission ? t("{0} 已收到你的决定，正在等待确认…", host) : t("{0} 已收到你的回答，正在等待确认…", host) };
     case "confirmed":
-      return {
-        eyebrow: "宿主已确认",
-        message: `${host} 已确认收到你的${interaction.kind === "permission" ? "决定" : "回答"}。是否执行以宿主的后续记录为准。`,
-      };
+      return { eyebrow: t("宿主已确认"), message: permission ? t("{0} 已确认收到你的决定。是否执行以宿主的后续记录为准。", host) : t("{0} 已确认收到你的回答。是否执行以宿主的后续记录为准。", host) };
     case "cancelled":
-      return {
-        eyebrow: "请求已取消",
-        message: `${host} 已取消这个请求，没有使用你的${interaction.kind === "permission" ? "决定" : "回答"}。`,
-      };
+      return { eyebrow: t("请求已取消"), message: permission ? t("{0} 已取消这个请求，没有使用你的决定。", host) : t("{0} 已取消这个请求，没有使用你的回答。", host) };
     case "expired":
-      return {
-        eyebrow: "请求已超时",
-        message: `超时前没有提交${interaction.kind === "permission" ? "决定" : "回答"}。`,
-      };
+      return { eyebrow: t("请求已超时"), message: permission ? t("超时前没有提交决定。") : t("超时前没有提交回答。") };
     case "failed":
-      return {
-        eyebrow: "宿主未接收",
-        message: `${host} 没有接收这次${interaction.kind === "permission" ? "决定" : "回答"}。`,
-      };
+      return { eyebrow: t("宿主未接收"), message: permission ? t("{0} 没有接收这次决定。", host) : t("{0} 没有接收这次回答。", host) };
     default:
-      return { eyebrow: "等待处理", message: "这个请求正在等待你的操作。" };
+      return { eyebrow: t("等待处理"), message: t("这个请求正在等待你的操作。") };
   }
 }

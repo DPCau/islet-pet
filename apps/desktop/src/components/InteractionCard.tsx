@@ -1,3 +1,4 @@
+import { useTranslation } from "../lib/useLocalization";
 import { useEffect, useRef, useState } from "react";
 import {
   buildInteractionAnswer,
@@ -32,6 +33,7 @@ interface Props {
 }
 
 function SourceLine({ interaction, session }: Pick<Props, "interaction" | "session">) {
+  const { t } = useTranslation();
   // A matching pending session already names the source in the island header.
   if (interaction.state === "pending" && session && (!interaction.title || interaction.title === session.title)) {
     return null;
@@ -39,7 +41,7 @@ function SourceLine({ interaction, session }: Pick<Props, "interaction" | "sessi
   const title = interaction.title || session?.title;
   return (
     <div className="interaction-source">
-      <span className="host-chip">{HOST_LABEL[interaction.host]}</span>
+      <span className="host-chip">{(interaction.host === "generic" ? t("通用 Agent") : HOST_LABEL[interaction.host])}</span>
       {title && <span className="interaction-source-title">{title}</span>}
     </div>
   );
@@ -50,12 +52,13 @@ function StatusCard({
   session,
   queueCount,
 }: Pick<Props, "interaction" | "session" | "queueCount">) {
-  const copy = interactionStatusCopy(interaction, HOST_LABEL[interaction.host]);
+  const { t } = useTranslation();
+  const copy = interactionStatusCopy(interaction, interaction.host === "generic" ? t("通用 Agent") : HOST_LABEL[interaction.host], t);
   const Icon = interaction.kind === "permission" ? ShieldIcon : ChatIcon;
   const label =
     interaction.kind === "permission"
-      ? interaction.permission?.toolName || "工具授权"
-      : interaction.questions[0]?.question || "等待回答";
+      ? interaction.permission?.toolName || t("工具授权")
+      : interaction.questions[0]?.question || t("等待回答");
   return (
     <div
       className={`prompt-card interaction-card interaction-status ${interaction.state}`}
@@ -79,10 +82,10 @@ function StatusCard({
 }
 
 function QueueNote({ count }: { count: number }) {
+  const { t } = useTranslation();
   return (
     <div className="interaction-queue">
-      另有 {count} 个待处理请求，提交后按到达顺序继续。
-    </div>
+      {t("另有 {0} 个待处理请求，提交后按到达顺序继续。", count)}</div>
   );
 }
 
@@ -97,6 +100,7 @@ export function InteractionCard({
   onSubmit,
   onError,
 }: Props) {
+  const { t } = useTranslation();
   const input = useRef<HTMLInputElement>(null);
   const [initialDrafts] = useState(() => createInteractionDrafts(interaction));
   const drafts = savedDraft?.drafts ?? initialDrafts;
@@ -149,18 +153,17 @@ export function InteractionCard({
   if (interaction.kind === "permission") {
     const permission = interaction.permission;
     return (
-      <div className="prompt-card interaction-card" role="alertdialog" aria-label="请求你的授权">
+      <div className="prompt-card interaction-card" role="alertdialog" aria-label={t("请求你的授权")}>
         <SourceLine interaction={interaction} session={session} />
         <div className="prompt-eyebrow">
           <ShieldIcon />
-          请求你的授权
-        </div>
+          {t("请求你的授权")}</div>
         <div className="permission-tool">
           <WrenchIcon />
-          <span>{permission?.toolName || "未知工具"}</span>
+          <span>{permission?.toolName || t("未知工具")}</span>
         </div>
         <div className="permission-question">
-          {permission?.reason || "是否允许本次工具调用？"}
+          {permission?.reason || t("是否允许本次工具调用？")}
         </div>
         <div className="permission-actions">
           <button
@@ -169,20 +172,17 @@ export function InteractionCard({
             disabled={busy}
             onClick={() => submit({ decision: "allow-once" })}
           >
-            允许一次
-          </button>
+            {t("允许一次")}</button>
           <button
             type="button"
             className="permission-reject"
             disabled={busy}
             onClick={() => submit({ decision: "reject" })}
           >
-            拒绝
-          </button>
+            {t("拒绝")}</button>
         </div>
         <div className="interaction-note">
-          只对这一次请求生效，不会记住你的选择。是否执行以 {HOST_LABEL[interaction.host]} 的后续记录为准。
-        </div>
+          {t("只对这一次请求生效，不会记住你的选择。是否执行以 {0} 的后续记录为准。", interaction.host === "generic" ? t("通用 Agent") : HOST_LABEL[interaction.host])}</div>
         {queueCount > 0 && <QueueNote count={queueCount} />}
       </div>
     );
@@ -194,12 +194,11 @@ export function InteractionCard({
   ).length;
 
   return (
-    <div className="prompt-card interaction-card" role="alertdialog" aria-label="需要你的回答">
+    <div className="prompt-card interaction-card" role="alertdialog" aria-label={t("需要你的回答")}>
       <SourceLine interaction={interaction} session={session} />
       <div className="prompt-eyebrow">
         <ChatIcon />
-        需要你的回答
-      </div>
+        {t("需要你的回答")}</div>
       <div className="interaction-questions">
         {interaction.questions.map((question, index) => {
           const draft = drafts[question.id] ?? {
@@ -215,7 +214,7 @@ export function InteractionCard({
             >
               {(question.header || interaction.questions.length > 1) && (
                 <legend className="interaction-question-header">
-                  {interaction.questions.length > 1 && <span>第 {index + 1} 题</span>}
+                  {interaction.questions.length > 1 && <span>{t("第 {0} 题", index + 1)}</span>}
                   {question.header}
                 </legend>
               )}
@@ -259,11 +258,11 @@ export function InteractionCard({
                 </div>
               )}
               {question.multiSelect && question.options.length > 0 && (
-                <div className="interaction-hint">可多选，也可以补充自己的回答。</div>
+                <div className="interaction-hint">{t("可多选，也可以补充自己的回答。")}</div>
               )}
               {conflicts[question.id] && (
                 <div className="interaction-note">
-                  <p>板端选择：{conflicts[question.id].join("、")}</p>
+                  <p>{t("板端选择：")}{conflicts[question.id].join("、")}</p>
                   {[false, true].map((useBoard) => <button key={String(useBoard)} type="button" className="ghost-btn"
                     onClick={() => {
                       const next = { ...conflicts };
@@ -272,7 +271,7 @@ export function InteractionCard({
                         ? { ...drafts, [question.id]: { selected: conflicts[question.id], custom: "", skipped: false } }
                         : drafts });
                     }}>
-                    {useBoard ? "采用板端选择" : "保留电脑草稿"}
+                    {useBoard ? t("采用板端选择") : t("保留电脑草稿")}
                   </button>)}
                 </div>
               )}
@@ -289,9 +288,9 @@ export function InteractionCard({
                         editInteractionCustom(current, question, event.target.value),
                       )
                     }
-                    placeholder="或者输入其他回答…"
+                    placeholder={t("或者输入其他回答…")}
                     maxLength={4000}
-                    aria-label={`问题 ${index + 1} 的其他回答`}
+                    aria-label={t("问题 {0} 的其他回答", index + 1)}
                   />
                 </form>
               )}
@@ -305,10 +304,10 @@ export function InteractionCard({
                     setDrafts((current) => toggleInteractionSkip(current, question))
                   }
                 >
-                  {draft.skipped ? "已跳过 · 取消" : "跳过此题"}
+                  {draft.skipped ? t("已跳过 · 取消") : t("跳过此题")}
                 </button>
                 {draft.skipped && (
-                  <span className="interaction-skip-note">将不回答此题</span>
+                  <span className="interaction-skip-note">{t("将不回答此题")}</span>
                 )}
               </div>}
             </fieldset>
@@ -317,7 +316,7 @@ export function InteractionCard({
       </div>
       <div className="interaction-submit-row">
         <span className="interaction-progress">
-          已回答 {answeredCount}/{interaction.questions.length}
+          {t("已回答 {0}/{1}", answeredCount, interaction.questions.length)}
         </span>
         <button
           type="button"
@@ -325,7 +324,7 @@ export function InteractionCard({
           disabled={!answer || busy || Object.keys(conflicts).length > 0}
           onClick={() => answer && submit(answer)}
         >
-          {busy ? "提交中…" : "提交回答"}
+          {busy ? t("提交中…") : t("提交回答")}
         </button>
       </div>
       {queueCount > 0 && <QueueNote count={queueCount} />}

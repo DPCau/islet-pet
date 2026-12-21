@@ -1,5 +1,9 @@
 # Islet Pet ESP32-P4 伴侣设备
 
+**简体中文** · [English](README.en.md) · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md)
+
+[返回首页](../../README.md)
+
 此工程是 Waveshare ESP32-P4-WIFI6-Touch-LCD-4.3 的 ESP-IDF / LVGL 固件。启动后进入蓝牙界面，连接并确认设备身份后才显示桌宠和任务状态；设置中包含屏幕方向、状态预览（启用构建选项时）和触摸自检。板级代码集中在 [board_waveshare_p4_43.c](main/board_waveshare_p4_43.c)。
 
 无线实现由 P4 上的 Bluedroid GATT 服务和板载 ESP32-C6 的 ESP-Hosted 1.4.7 slave 组成。P4 固件在设置中显示无线状态。无线初始化失败时，蓝牙页显示「蓝牙不可用」，并可进入设置与触摸自检。

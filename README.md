@@ -1,8 +1,12 @@
 # Islet Pet · 岛宠
 
+**简体中文** · [English](README.en.md) · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md)
+
 在 Mac 顶部看 AI 任务进度。需要你选方案或确认权限时，展开灵动岛就能处理。桌宠会跟着会话状态变化，也可以单独使用。
 
-**[下载 macOS ARM64 PKG 安装包](https://github.com/DPCau/islet-pet/releases/download/v0.2.2/Islet-Pet-0.2.2-macOS-arm64.pkg)**　·　[DMG 备用安装包](https://github.com/DPCau/islet-pet/releases/download/v0.2.2/Islet-Pet-0.2.2-macOS-arm64.dmg)　·　[SHA-256 校验文件](https://github.com/DPCau/islet-pet/releases/download/v0.2.2/Islet-Pet-0.2.2-macOS-arm64.pkg.sha256)
+**[下载最新正式版 macOS ARM64 PKG / DMG 与 SHA-256 校验文件](https://github.com/DPCau/islet-pet/releases/latest)** · [全部发布记录](https://github.com/DPCau/islet-pet/releases)
+
+本文说明当前源码中的界面与能力；实际已发布版本以下载页及对应发布说明为准。
 
 仅适用于 Apple 芯片 Mac。应用使用 ad-hoc 签名，PKG 没有 Apple 安装器签名，两者均未公证。请先[核对下载文件](#安装和首次使用)。
 
@@ -18,9 +22,9 @@
 
 ## 安装和首次使用
 
-**从 v0.2.1 升级**时，可以直接在应用的「关于与更新」中下载安装。v0.2.0 或更早版本没有内置更新公钥，请先退出旧版，再通过 PKG 或 DMG 手动安装当前版本。
+**从 v0.2.1 或更新版本升级**时，可以直接在应用的「关于与更新」中下载安装。v0.2.0 或更早版本没有内置更新公钥，请先退出旧版，再通过 PKG 或 DMG 手动安装当前版本。
 
-1. 将 PKG 和校验文件下载到同一目录，在该目录执行 `shasum -a 256 -c Islet-Pet-0.2.2-macOS-arm64.pkg.sha256`，确认输出为 `OK`。
+1. 将 PKG 和校验文件下载到同一目录，在该目录执行（以下以 v0.2.3 为例，请替换为下载版本的实际文件名） `shasum -a 256 -c Islet-Pet-0.2.3-macOS-arm64.pkg.sha256`，确认输出为 `OK`。
 2. 双击 PKG，按系统安装器提示完成安装，应用会直接放入「应用程序」，无需拖动 DMG。DMG 仍可作为备用恢复渠道。
 3. 若系统拦截，核对文件来源后，在「系统设置 → 隐私与安全性」为刚才打开的文件选择「仍要打开」，按系统提示认证。建议保留整机保护。
 4. 双击桌宠打开设置。在侧栏选择「效果预览」，依次点「开始一个任务」「推进到 64%」「向你提问」，无需安装 AI 工具。「重置演示」只清理本地模拟会话。
@@ -31,9 +35,11 @@
 
 ## 外观和窗口
 
+在「设置 → 通用 → 语言」选择跟随系统（默认）、English、简体中文、繁體中文或日本語。语言选择会立即同步到桌面 App 的设置、灵动岛与桌宠，重启后保留。跟随系统时使用系统首选语言中受支持的语言，均不支持时使用英语；操作系统首选语言改变后，重新启动 App 即可读取新语言。宿主发送的原文、第三方宠物包以及实体板端界面不随 App 语言改变。
+
 在「设置 → 通用」选择**自动、浅色、深色**。默认跟随系统，切换立即生效。灵动岛保留黑色底，橙色提示待办，蓝色表示任务进度。
 
-![通用设置与三种外观预览](docs/assets/settings-general.png)
+![通用设置：语言、外观与应用入口](docs/assets/settings-general.png)
 
 - **灵动岛**支持逐屏开关、悬停预览或点击展开。macOS 版可在「设置 → 灵动岛 → 显示与交互」选择详情收起方式：默认点击其他区域收起（不显示收起按钮），或仅点击收起按钮收起。悬停预览时移开鼠标仍会自动收起，点击详情内即可固定展开。展开与收起连续改变宽高和圆角，忙碌和待办状态渐隐渐显。可以隐藏空闲状态，调整图标、动效和刘海位置。
 - **桌宠**内置两种造型，拖动即可跨屏。在「设置 → 桌宠」可控制显示、大小和动效，并分别调整气泡文字和「状态 · 平台」的字号。把兼容的[桌宠包](docs/pet-format.md)放入 `~/.islet-pet/pets/` 即可添加伙伴。
@@ -98,4 +104,4 @@ node --test integrations/deepseek-harness/tests/*.test.mjs
 pnpm package:macos
 ```
 
-[从源码运行与隔离验证](docs/desktop-guide.md#从源码运行) · [架构与事件协议](docs/architecture.md) · [发布说明](docs/releases/v0.2.2.md) · [MIT 许可证](LICENSE)
+[从源码运行与隔离验证](docs/desktop-guide.md#从源码运行) · [架构与事件协议](docs/architecture.md) · [发布说明](docs/releases/v0.2.3.md) · [MIT 许可证](LICENSE)

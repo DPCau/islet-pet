@@ -1,3 +1,5 @@
+import { translateDiagnostic } from "../lib/i18n";
+import { useTranslation } from "../lib/useLocalization";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api, nativeMacWindows } from "../lib/api";
@@ -10,6 +12,7 @@ import "../settings.css";
 import { DeviceSettings } from "./DeviceSettings";
 import type {
   HostDescriptor,
+  Language,
   IslandDisplay,
   IslandDisplaySettings,
   IslandDismissMode,
@@ -100,6 +103,7 @@ function IslandDisplayControls({ settings, ready, onError }: {
   ready: boolean;
   onError: (error: unknown) => void;
 }) {
+  const { t } = useTranslation();
   const [screens, setScreens] = useState<IslandDisplay[]>([]);
   const [selected, setSelected] = useState("");
   const pending = useRef(Promise.resolve());
@@ -155,7 +159,7 @@ function IslandDisplayControls({ settings, ready, onError }: {
     <label className="row" key={field}>
       <span className="row-main">
         <span className="row-title">{label}</span>
-        <span className="row-desc"> {Math.round(prefs[field] ?? fallback)} 点</span>
+        <span className="row-desc"> {Math.round(prefs[field] ?? fallback)} {t("点")}</span>
       </span>
       <input type="range" value={prefs[field] ?? Math.round(fallback)} min={min} max={max}
         disabled={!ready} onChange={(event) => save({ [field]: Number(event.target.value) })} />
@@ -164,47 +168,47 @@ function IslandDisplayControls({ settings, ready, onError }: {
 
   return (
     <div className="section island-display-settings">
-      <div className="section-label">显示器</div>
+      <div className="section-label">{t("显示器")}</div>
       <div className="panel">
         <div className="row">
-          <label className="row-title" htmlFor="island-display">显示器</label>
+          <label className="row-title" htmlFor="island-display">{t("显示器")}</label>
           <select id="island-display" value={id} onChange={(event) => setSelected(event.target.value)}>
             {screens.map((screen) => (
               <option key={screen.id} value={screen.id}>
-                {screen.name} · {screen.frame.w} × {screen.frame.h}{screen.id === preferred?.id ? " · 优先" : ""}
+                {screen.name} · {screen.frame.w} × {screen.frame.h}{screen.id === preferred?.id ? t(" · 优先") : ""}
               </option>
             ))}
           </select>
         </div>
         <div className="row">
-          <div className="row-title">在此屏显示</div>
-          <Toggle label="在此屏显示" checked={prefs.visible ?? true} onChange={(visible) => save({ visible })} />
+          <div className="row-title">{t("在此屏显示")}</div>
+          <Toggle label={t("在此屏显示")} checked={prefs.visible ?? true} onChange={(visible) => save({ visible })} />
         </div>
         <div className="row">
           <div className="row-main">
-            <label className="row-title" htmlFor="island-expand-mode">详情展开方式</label>
-            <div className="row-desc">悬停展开可先预览，点击详情后固定。</div>
+            <label className="row-title" htmlFor="island-expand-mode">{t("详情展开方式")}</label>
+            <div className="row-desc">{t("悬停展开可先预览，点击详情后固定。")}</div>
           </div>
           <select id="island-expand-mode" value={prefs.expandMode ?? "hover"} disabled={!ready}
             onChange={(event) => save({ expandMode: event.target.value === "click" ? "click" : "hover" })}>
-            <option value="hover">悬停展开</option>
-            <option value="click">点击展开</option>
+            <option value="hover">{t("悬停展开")}</option>
+            <option value="click">{t("点击展开")}</option>
           </select>
         </div>
-        <div className="row"><div className="row-title">{camera ? "刘海校准" : "菜单栏胶囊"}</div></div>
-        {slider("width", "宽度", camera?.w ?? 180, 80, 480)}
-        {slider("height", "高度", camera?.h ?? Math.max(16, display.bar - 4), 16, 80)}
-        {slider("offset", "水平中心偏移", 0, -160, 160)}
-        {slider("radius", "圆角半径", camera ? 12 : Math.max(16, display.bar - 4) / 2, 0, 32)}
+        <div className="row"><div className="row-title">{camera ? t("刘海校准") : t("菜单栏胶囊")}</div></div>
+        {slider("width", t("宽度"), camera?.w ?? 180, 80, 480)}
+        {slider("height", t("高度"), camera?.h ?? Math.max(16, display.bar - 4), 16, 80)}
+        {slider("offset", t("水平中心偏移"), 0, -160, 160)}
+        {slider("radius", t("圆角半径"), camera ? 12 : Math.max(16, display.bar - 4) / 2, 0, 32)}
         {camera && <>
-          <div className="row"><div className="row-title">状态伸出尺寸</div></div>
-          {slider("wing", "左右各伸出", 56, 0, 144)}
-          {slider("down", "向下伸出", 4, 0, 48)}
+          <div className="row"><div className="row-title">{t("状态伸出尺寸")}</div></div>
+          {slider("wing", t("左右各伸出"), 56, 0, 144)}
+          {slider("down", t("向下伸出"), 4, 0, 48)}
         </>}
         <div className="row">
-          <button type="button" className="ghost-btn" disabled={!ready} onClick={() => save({}, true)}>恢复自动尺寸</button>
+          <button type="button" className="ghost-btn" disabled={!ready} onClick={() => save({}, true)}>{t("恢复自动尺寸")}</button>
           <button type="button" className="ghost-btn primary" disabled={!settings.islandEnabled || prefs.visible === false}
-            onClick={() => void api.showIsland(id).catch(onError)}>在此屏打开详情</button>
+            onClick={() => void api.showIsland(id).catch(onError)}>{t("在此屏打开详情")}</button>
         </div>
       </div>
     </div>
@@ -260,6 +264,7 @@ function SpriteThumb({ image }: { image: PetImage }) {
 }
 
 export function Settings() {
+  const { t, locale } = useTranslation();
   const { settings, ready, save } = useSettings();
   const dark = useSyncExternalStore(watchAppearance, () => systemDark.matches);
   const appearance = settings.appearance ?? "auto";
@@ -302,12 +307,12 @@ export function Settings() {
     async (text: string) => {
       try {
         await navigator.clipboard.writeText(text);
-        showToast("ok", "已复制到剪贴板");
+        showToast("ok", t("已复制到剪贴板"));
       } catch {
-        showToast("error", "复制失败，请手动选择文本");
+        showToast("error", t("复制失败，请手动选择文本"));
       }
     },
-    [showToast],
+    [showToast, t],
   );
 
   const refreshHosts = useCallback(async () => {
@@ -321,11 +326,11 @@ export function Settings() {
       setHookCommand(command);
       if (command) setHookError("");
     } catch (error) {
-      showToast("error", `检测宿主失败：${String(error)}`);
+      showToast("error", t("检测宿主失败：{0}", translateDiagnostic(t, String(error))));
     } finally {
       setHostsLoading(false);
     }
-  }, [showToast]);
+  }, [showToast, t]);
 
   useEffect(() => {
     api.runtime().then(setRuntime).catch(() => undefined);
@@ -346,7 +351,7 @@ export function Settings() {
         setPetImages(images);
       })
       .catch(() => undefined);
-  }, [refreshHosts]);
+  }, []);
 
   useEffect(() => {
     if (tab === "hosts") void refreshHosts();
@@ -357,7 +362,7 @@ export function Settings() {
       await save(patch);
       if (okText) showToast("ok", okText);
     } catch (error) {
-      showToast("error", `保存失败：${String(error)}`);
+      showToast("error", t("保存失败：{0}", translateDiagnostic(t, String(error))));
     }
   };
 
@@ -367,12 +372,12 @@ export function Settings() {
       const updated = await api.setHost(host.id, enabled, interactive);
       setHosts((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
       if (enabled) {
-        showToast("ok", `已更新 ${host.name} 配置。请到宿主确认并重载。`);
+        showToast("ok", t("已更新 {0} 配置。请到宿主确认并重载。", host.name));
       } else {
-        showToast("ok", `已移除 ${host.name} 的 islet-pet 条目。`);
+        showToast("ok", t("已移除 {0} 的 islet-pet 条目。", host.name));
       }
     } catch (error) {
-      showToast("error", String(error));
+      showToast("error", translateDiagnostic(t, String(error)));
     } finally {
       setBusyHost(null);
     }
@@ -382,7 +387,7 @@ export function Settings() {
     try {
       await api.demo(kind);
     } catch (error) {
-      showToast("error", String(error));
+      showToast("error", translateDiagnostic(t, String(error)));
     }
   };
 
@@ -398,7 +403,7 @@ export function Settings() {
           <IsletMark />
           <div className="brand-name">Islet Pet</div>
         </div>
-        <nav className="nav" aria-label="设置导航">
+        <nav className="nav" aria-label={t("设置导航")}>
           {NAV.map((item) => (
             <button
               key={item.id}
@@ -409,41 +414,59 @@ export function Settings() {
               onClick={() => setTab(item.id)}
             >
               {item.icon}
-              {item.label}
-              {item.id === "about" && updateAvailable && <span className="update-badge">新版</span>}
+              <span>{t(item.label)}</span>
+              {item.id === "about" && updateAvailable && <span className="update-badge">{t("新版")}</span>}
             </button>
           ))}
         </nav>
         <div className="sidebar-foot">
-          <ShieldIcon /> 本地存储
-          {runtime && <span>v{runtime.version}</span>}
+          <ShieldIcon /> {t("本地存储")}{runtime && <span>v{runtime.version}</span>}
         </div>
       </aside>
 
       <main className="settings-main" ref={main}>
         {tab === "general" && (
           <>
-            <div className="page-head"><div className="page-title">通用</div></div>
+            <div className="page-head"><div className="page-title">{t("通用")}</div></div>
+            <div className="section">
+              <div className="section-label">{t("语言")}</div>
+              <div className="panel">
+                <div className="row">
+                  <div className="row-main">
+                    <label className="row-title" htmlFor="app-language">{t("应用语言")}</label>
+                    <div className="row-desc">{t("立即应用于所有应用窗口。默认跟随系统语言。")}</div>
+                  </div>
+                  <select id="app-language" value={settings.language} disabled={!ready}
+                    onChange={(event) => void update({ language: event.target.value as Language })}>
+                    <option value="system">{t("跟随系统")}</option>
+                    <option value="en" lang="en">English</option>
+                    <option value="zh-CN" lang="zh-CN">简体中文</option>
+                    <option value="zh-TW" lang="zh-TW">繁體中文</option>
+                    <option value="ja" lang="ja">日本語</option>
+                  </select>
+                </div>
+              </div>
+            </div>
             <AppearanceSettings value={appearance} disabled={!ready}
               onChange={(appearance) => void update({ appearance })} />
 
             <div className="section">
-              <div className="section-label">应用入口</div>
+              <div className="section-label">{t("应用入口")}</div>
               <div className="panel">
                 <div className="row">
                   <div className="row-main">
-                    <div className="row-title">在 Dock 中显示图标</div>
-                    <div className="row-desc">关闭后应用仍在运行，可从灵动岛、桌宠或菜单栏图标打开设置。</div>
+                    <div className="row-title">{t("在 Dock 中显示图标")}</div>
+                    <div className="row-desc">{t("关闭后应用仍在运行，可从灵动岛、桌宠或菜单栏图标打开设置。")}</div>
                   </div>
-                  <Toggle label="在 Dock 中显示图标" checked={settings.dockVisible ?? true}
+                  <Toggle label={t("在 Dock 中显示图标")} checked={settings.dockVisible ?? true}
                     onChange={(dockVisible) => void update({ dockVisible })} />
                 </div>
                 <div className="row">
                   <div className="row-main">
-                    <div className="row-title">在菜单栏显示图标</div>
-                    <div className="row-desc">点击菜单栏图标可快速打开设置。只在你开启时占用菜单栏位置。</div>
+                    <div className="row-title">{t("在菜单栏显示图标")}</div>
+                    <div className="row-desc">{t("点击菜单栏图标可快速打开设置。只在你开启时占用菜单栏位置。")}</div>
                   </div>
-                  <Toggle label="在菜单栏显示图标" checked={settings.menuBarIcon ?? false}
+                  <Toggle label={t("在菜单栏显示图标")} checked={settings.menuBarIcon ?? false}
                     onChange={(menuBarIcon) => void update({ menuBarIcon })} />
                 </div>
               </div>
@@ -453,54 +476,54 @@ export function Settings() {
 
         {/* Keep the display selector and its queued edits alive when switching tabs. */}
         <div hidden={tab !== "island"}>
-          <div className="page-head"><div className="page-title">灵动岛</div></div>
+          <div className="page-head"><div className="page-title">{t("灵动岛")}</div></div>
           <div className="section">
-            <div className="section-label">显示与交互</div>
+            <div className="section-label">{t("显示与交互")}</div>
             <div className="panel">
               <div className="row">
                 <div className="row-main">
-                  <div className="row-title">显示灵动岛</div>
-                  <div className="row-desc">在屏幕顶部显示任务进度、提问与审批。</div>
+                  <div className="row-title">{t("显示灵动岛")}</div>
+                  <div className="row-desc">{t("在屏幕顶部显示任务进度、提问与审批。")}</div>
                 </div>
                 <Toggle
                   checked={settings.islandEnabled}
                   onChange={(value) => void update({ islandEnabled: value })}
-                  label="显示灵动岛"
+                  label={t("显示灵动岛")}
                 />
               </div>
               {native && <div className="row">
                 <div className="row-main">
-                  <div className="row-title">空闲时隐藏灵动岛</div>
-                  <div className="row-desc">收到新任务或提醒时自动出现。</div>
+                  <div className="row-title">{t("空闲时隐藏灵动岛")}</div>
+                  <div className="row-desc">{t("收到新任务或提醒时自动出现。")}</div>
                 </div>
-                <Toggle checked={settings.islandIdleHidden ?? false} label="空闲时隐藏灵动岛"
+                <Toggle checked={settings.islandIdleHidden ?? false} label={t("空闲时隐藏灵动岛")}
                   onChange={(value) => void update({ islandIdleHidden: value })} />
               </div>}
               {native && <div className="row island-display-settings">
                 <div className="row-main">
-                  <label className="row-title" htmlFor="island-dismiss-mode">详情收起方式</label>
-                  <div className="row-desc">固定展开后生效；悬停预览时移开鼠标仍会自动收起。</div>
+                  <label className="row-title" htmlFor="island-dismiss-mode">{t("详情收起方式")}</label>
+                  <div className="row-desc">{t("固定展开后生效；悬停预览时移开鼠标仍会自动收起。")}</div>
                 </div>
                 <select id="island-dismiss-mode" value={settings.islandDismissMode} disabled={!ready}
                   onChange={(event) => void update({ islandDismissMode: event.target.value as IslandDismissMode })}>
-                  <option value="outsideClick">点击其他区域</option>
-                  <option value="button">点击收起按钮</option>
+                  <option value="outsideClick">{t("点击其他区域")}</option>
+                  <option value="button">{t("点击收起按钮")}</option>
                 </select>
               </div>}
             </div>
           </div>
 
           <div className="section island-display-settings">
-            <div className="section-label">状态展示</div>
+            <div className="section-label">{t("状态展示")}</div>
             <div className="panel">
               <div className="row">
-                <div className="row-main row-title">显示 Agent 图标</div>
-                <Toggle label="显示 Agent 图标" checked={settings.islandShowAgentIcons}
+                <div className="row-main row-title">{t("显示 Agent 图标")}</div>
+                <Toggle label={t("显示 Agent 图标")} checked={settings.islandShowAgentIcons}
                   onChange={(islandShowAgentIcons) => void update({ islandShowAgentIcons })} />
               </div>
               <div className="row">
                 <fieldset className="island-icon-platforms" disabled={!ready || !settings.islandShowAgentIcons}>
-                  <legend className="row-title">显示平台</legend>
+                  <legend className="row-title">{t("显示平台")}</legend>
                   {HOST_IDS.map((host) => (
                     <label key={host}>
                       <input type="checkbox" checked={settings.islandIconHosts.includes(host)}
@@ -509,15 +532,15 @@ export function Settings() {
                           const islandIconHosts = event.target.checked ? [...hosts, host] : hosts.filter((item) => item !== host);
                           void update({ islandIconHosts });
                         }} />
-                      {host === "generic" ? "通用 Agent" : HOST_LABEL[host]}
+                      {host === "generic" ? t("通用 Agent") : HOST_LABEL[host]}
                     </label>
                   ))}
                 </fieldset>
               </div>
               <label className="row">
                 <span className="row-main">
-                  <span className="row-title">状态轮换间隔</span>
-                  <span className="row-desc">{settings.islandRotationSeconds} 秒</span>
+                  <span className="row-title">{t("状态轮换间隔")}</span>
+                  <span className="row-desc">{settings.islandRotationSeconds} {t("秒")}</span>
                 </span>
                 <input type="range" min={2} max={30} step={1} disabled={!ready}
                   value={settings.islandRotationSeconds}
@@ -527,37 +550,37 @@ export function Settings() {
           </div>
 
           {native && <div className="section">
-            <div className="section-label">动画效果</div>
+            <div className="section-label">{t("动画效果")}</div>
             <div className="panel island-display-settings">
               <div className="row">
-                <label className="row-main row-title" htmlFor="island-motion">动画效果</label>
+                <label className="row-main row-title" htmlFor="island-motion">{t("动画效果")}</label>
                 <select id="island-motion" value={settings.islandMotion} disabled={!ready}
                   onChange={(event) => void update({ islandMotion: event.target.value as IslandMotion })}>
-                  <option value="spring">轻弹</option>
-                  <option value="reduced">减弱</option>
-                  <option value="off">关闭</option>
+                  <option value="spring">{t("轻弹")}</option>
+                  <option value="reduced">{t("减弱")}</option>
+                  <option value="off">{t("关闭")}</option>
                 </select>
               </div>
               <div className="row">
-                <div className="row-main row-title">跟随系统减弱动态效果</div>
-                <Toggle label="跟随系统减弱动态效果" checked={settings.islandFollowSystemMotion}
+                <div className="row-main row-title">{t("跟随系统减弱动态效果")}</div>
+                <Toggle label={t("跟随系统减弱动态效果")} checked={settings.islandFollowSystemMotion}
                   onChange={(value) => void update({ islandFollowSystemMotion: value })} />
               </div>
               <div className="row">
-                <div className="row-main row-title">低电量模式下关闭动画</div>
-                <Toggle label="低电量模式下关闭动画" checked={settings.islandDisableMotionOnLowPower}
+                <div className="row-main row-title">{t("低电量模式下关闭动画")}</div>
+                <Toggle label={t("低电量模式下关闭动画")} checked={settings.islandDisableMotionOnLowPower}
                   onChange={(value) => void update({ islandDisableMotionOnLowPower: value })} />
               </div>
             </div>
           </div>}
 
           {!native && <div className="section">
-            <div className="section-label">大小与位置</div>
+            <div className="section-label">{t("大小与位置")}</div>
             <div className="panel">
               <div className="row">
                 <div className="row-main">
-                  <div className="row-title">灵动岛距顶部</div>
-                  <div className="row-desc">当前设置 {Math.round(settings.islandTopOffset)} px</div>
+                  <div className="row-title">{t("灵动岛距顶部")}</div>
+                  <div className="row-desc">{t("当前设置{0} px", Math.round(settings.islandTopOffset))}</div>
                 </div>
                 <input
                   type="range"
@@ -566,7 +589,7 @@ export function Settings() {
                   step={2}
                   value={settings.islandTopOffset}
                   onChange={(event) => void update({ islandTopOffset: Number(event.target.value) })}
-                  aria-label="灵动岛距顶部"
+                  aria-label={t("灵动岛距顶部")}
                 />
               </div>
             </div>
@@ -579,47 +602,40 @@ export function Settings() {
           <>
             <div className="page-head">
               <div>
-                <div className="page-title">效果预览</div>
-                <div className="page-sub">无需接入 AI 宿主，即可体验灵动岛和桌宠的不同状态。</div>
+                <div className="page-title">{t("效果预览")}</div>
+                <div className="page-sub">{t("无需接入 AI 宿主，即可体验灵动岛和桌宠的不同状态。")}</div>
               </div>
             </div>
             <div className="section">
-              <div className="section-label">任务状态演示</div>
+              <div className="section-label">{t("任务状态演示")}</div>
               <div className="panel">
                 <div className="row">
                   <div className="row-main">
-                    <div className="row-title">模拟任务进度与交互</div>
-                    <div className="row-desc">点击下方任一按钮，观察屏幕顶部的灵动岛和桌宠。展开灵动岛可查看详情、回答提问或处理模拟授权。</div>
+                    <div className="row-title">{t("模拟任务进度与交互")}</div>
+                    <div className="row-desc">{t("点击下方任一按钮，观察屏幕顶部的灵动岛和桌宠。展开灵动岛可查看详情、回答提问或处理模拟授权。")}</div>
                   </div>
                 </div>
                 <div className="row" style={{ flexWrap: "wrap", justifyContent: "flex-start", gap: 7 }}>
                   <button type="button" className="btn primary" onClick={() => void demo("prompt")}>
-                    <PlayIcon /> 开始一个任务
-                  </button>
+                    <PlayIcon /> {t("开始一个任务")}</button>
                   <button type="button" className="btn" onClick={() => void demo("progress")}>
-                    推进到 64%
-                  </button>
+                    {t("推进到 64%")}</button>
                   <button type="button" className="btn" onClick={() => void demo("question")}>
-                    <ChatIcon /> 向你提问
-                  </button>
+                    <ChatIcon /> {t("向你提问")}</button>
                   <button type="button" className="btn" onClick={() => void demo("permission")}>
-                    <ShieldIcon /> 请求授权
-                  </button>
+                    <ShieldIcon /> {t("请求授权")}</button>
                   <button type="button" className="btn" onClick={() => void demo("complete")}>
-                    <CheckIcon /> 完成
-                  </button>
+                    <CheckIcon /> {t("完成")}</button>
                   <button type="button" className="btn" onClick={() => void demo("fail")}>
-                    <AlertIcon /> 失败
-                  </button>
+                    <AlertIcon /> {t("失败")}</button>
                 </div>
                 <div className="row">
                   <div className="row-main">
-                    <div className="row-title">重置演示</div>
-                    <div className="row-desc">只清理本地模拟的 Codex CLI 会话，不会清除真实任务或待处理请求。</div>
+                    <div className="row-title">{t("重置演示")}</div>
+                    <div className="row-desc">{t("只清理本地模拟的 Codex CLI 会话，不会清除真实任务或待处理请求。")}</div>
                   </div>
                   <button type="button" className="btn" onClick={() => void demo("reset")}>
-                    <RefreshIcon /> 重置演示
-                  </button>
+                    <RefreshIcon /> {t("重置演示")}</button>
                 </div>
               </div>
             </div>
@@ -630,10 +646,9 @@ export function Settings() {
           <>
             <div className="page-head">
               <div>
-                <div className="page-title">接入</div>
+                <div className="page-title">{t("接入")}</div>
                 <div className="page-sub">
-                  接入 AI 宿主或通用 HTTP / CLI。勾选宿主开启提醒，再按需开启逐次交互。改动前自动备份已有配置。
-                </div>
+                  {t("接入 AI 宿主或通用 HTTP / CLI。勾选宿主开启提醒，再按需开启逐次交互。改动前自动备份已有配置。")}</div>
               </div>
               <div className="page-actions">
                 <button
@@ -642,7 +657,7 @@ export function Settings() {
                   onClick={() => void refreshHosts()}
                   disabled={hostsLoading || busyHost !== null}
                 >
-                  <RefreshIcon /> {hostsLoading ? "检测中…" : "重新检测"}
+                  <RefreshIcon /> {hostsLoading ? t("检测中…") : t("重新检测")}
                 </button>
               </div>
             </div>
@@ -651,21 +666,21 @@ export function Settings() {
               <div className="notice">
                 <ShieldIcon />
                 <div>
-                  <strong>{hostsLoading ? "正在检查本地入口…" : hosts[0]?.probeOk ? "Hook 已通过本地鉴权" : "本地 Hook 待检查"}</strong>
-                  <div>{hookError || (hosts[0]?.probeOk
-                    ? "在宿主中确认并重载 Hook，发起一次会话后重新检测，即可核对事件是否到达。"
-                    : "请检查 islet-hook 的执行权限和应用运行状态。")}</div>
+                  <strong>{hostsLoading ? t("正在检查本地入口…") : hosts[0]?.probeOk ? t("Hook 已通过本地鉴权") : t("本地 Hook 待检查")}</strong>
+                  <div>{(hookError && translateDiagnostic(t, hookError)) || (hosts[0]?.probeOk
+                    ? t("在宿主中确认并重载 Hook，发起一次会话后重新检测，即可核对事件是否到达。")
+                    : t("请检查 islet-hook 的执行权限和应用运行状态。"))}</div>
                 </div>
               </div>
             </div>
 
             <div className="section">
-              <div className="section-label">宿主 · {hosts.length}</div>
+              <div className="section-label">{t("宿主 · {0}", hosts.length)}</div>
               <div className="panel">
                 {hosts.length === 0 ? (
                   <div className="row">
                     <div className="row-desc" style={{ marginTop: 0 }}>
-                      {hostsLoading ? "正在检测…" : "没有检测到任何宿主。应用仍然可以独立运行。"}
+                      {hostsLoading ? t("正在检测…") : t("没有检测到任何宿主。应用仍然可以独立运行。")}
                     </div>
                   </div>
                 ) : (
@@ -676,8 +691,8 @@ export function Settings() {
                     const canWrite = host.detected && !plugin && check.valid && check.writable;
                     const disabled = busy || !canWrite || (!host.installed && (!hookCommand || !host.probeOk || check.disabled !== false));
                     const canInteract = host.probeOk && check.disabled === false && check.current;
-                    const mode = host.capabilities.toolGate ? "每次调用工具前确认"
-                      : host.capabilities.answer ? "逐次审批与作答" : "逐次审批";
+                    const mode = host.capabilities.toolGate ? t("每次调用工具前确认")
+                      : host.capabilities.answer ? t("逐次审批与作答") : t("逐次审批");
                     return (
                       <div
                         key={host.id}
@@ -688,7 +703,7 @@ export function Settings() {
                           className="checkbox"
                           checked={host.installed}
                           disabled={disabled}
-                          aria-label={`接入 ${host.name}`}
+                          aria-label={t("接入 {0}", host.name)}
                           onChange={(event) => void toggleHost(host, event.target.checked)}
                         />
                         <div className="host-main">
@@ -702,66 +717,64 @@ export function Settings() {
                             ))}
                             <span className={`status-pill ${host.status}`}>
                               {busyHost === host.id
-                                ? "写入中…"
-                                : STATUS_LABEL[host.status] ?? host.status}
+                                ? t("写入中…")
+                                : t(STATUS_LABEL[host.status] ?? host.status)}
                             </span>
                           </div>
                           {host.detected && <>
-                            {check.issue && <div className="host-issue" role="status">{check.issue}</div>}
-                            {check.versionWarning && <div className="host-issue" role="status">{check.versionWarning}</div>}
-                            {host.note && <div className="host-note">{host.note}</div>}
+                            {check.issue && <div className="host-issue" role="status">{t(check.issue)}</div>}
+                            {check.versionWarning && <div className="host-issue" role="status">{t(check.versionWarning)}</div>}
+                            {host.note && <div className="host-note">{t(host.note)}</div>}
                             {host.installed && !plugin && <div className="host-controls">
                               {(host.capabilities.approval || host.capabilities.toolGate) ? (
-                                <label>交互模式
-                                  <select aria-label={`${host.name} 交互模式`}
+                                <label>{t("交互模式")}<select aria-label={t("{0} 交互模式", host.name)}
                                     value={host.interactive ? "interactive" : "observe"}
                                     disabled={busy || !canWrite || !hookCommand}
                                     onChange={(event) => void toggleHost(host, true, event.target.value === "interactive")}>
-                                    <option value="observe">仅提醒</option>
+                                    <option value="observe">{t("仅提醒")}</option>
                                     <option value="interactive" disabled={!canInteract}>{mode}</option>
                                   </select>
                                 </label>
-                              ) : <span>仅提醒 · 在宿主中处理</span>}
+                              ) : <span>{t("仅提醒 · 在宿主中处理")}</span>}
                               {!check.current && <button type="button" className="ghost-btn" disabled={disabled || !hookCommand || !host.probeOk || check.disabled !== false}
-                                onClick={() => void toggleHost(host, true, host.interactive)}>更新 Hook</button>}
+                                onClick={() => void toggleHost(host, true, host.interactive)}>{t("更新 Hook")}</button>}
                             </div>}
                             <details className="host-checks">
-                              <summary>预检详情{check.version && ` · ${check.version}`}</summary>
+                              <summary>{t("预检详情")}{check.version && ` · ${check.version}`}</summary>
                               <dl>
-                                <dt>宿主版本</dt><dd>{check.version || "未提供版本信息，请在宿主中确认"}</dd>
-                                <dt>{plugin ? "插件清单" : "配置文件"}</dt>
-                                <dd>{!check.exists ? "尚未创建" : check.readable ? check.valid ? "可读取" : "格式异常" : "无法读取"}
-                                  {plugin ? " · 由宿主管理" : check.writable ? " · 可写入" : " · 不可写入"}</dd>
-                                {host.configPath && <><dt>位置</dt><dd className="host-file">{host.configPath}</dd></>}
-                                <dt>{plugin ? "桥接插件" : "Hook 条目"}</dt>
-                                <dd>{!host.installed ? "未安装" : plugin ? "已在清单中找到" : check.current ? "路径与条目匹配" : "需要核对"}</dd>
-                                <dt>{plugin ? "插件启用" : "宿主授权"}</dt>
-                                <dd>{check.approvalHint || (check.disabled ? "已禁用" : plugin && check.disabled === false ? "清单已启用，需重载验证" : host.installed ? "请在宿主中确认并重载" : "尚未确认")}</dd>
-                                <dt>最近事件</dt><dd>{host.lastSeen ? new Date(host.lastSeen).toLocaleString("zh-CN") : "本次启动后尚未收到"}</dd>
-                                <dt>可用交互</dt><dd>{host.capabilities.approval || host.capabilities.toolGate ? mode : "在宿主中处理"}</dd>
-                                <dt>事件</dt><dd>{host.events.join(" · ")}</dd>
+                                <dt>{t("宿主版本")}</dt><dd>{(check.version && translateDiagnostic(t, check.version)) || t("未提供版本信息，请在宿主中确认")}</dd>
+                                <dt>{plugin ? t("插件清单") : t("配置文件")}</dt>
+                                <dd>{!check.exists ? t("尚未创建") : check.readable ? check.valid ? t("可读取") : t("格式异常") : t("无法读取")}
+                                  {plugin ? t(" · 由宿主管理") : check.writable ? t(" · 可写入") : t(" · 不可写入")}</dd>
+                                {host.configPath && <><dt>{t("位置")}</dt><dd className="host-file">{host.configPath}</dd></>}
+                                <dt>{plugin ? t("桥接插件") : t("Hook 条目")}</dt>
+                                <dd>{!host.installed ? t("未安装") : plugin ? t("已在清单中找到") : check.current ? t("路径与条目匹配") : t("需要核对")}</dd>
+                                <dt>{plugin ? t("插件启用") : t("宿主授权")}</dt>
+                                <dd>{(check.approvalHint && t(check.approvalHint)) || (check.disabled ? t("已禁用") : plugin && check.disabled === false ? t("清单已启用，需重载验证") : host.installed ? t("请在宿主中确认并重载") : t("尚未确认"))}</dd>
+                                <dt>{t("最近事件")}</dt><dd>{host.lastSeen ? new Date(host.lastSeen).toLocaleString(locale) : t("本次启动后尚未收到")}</dd>
+                                <dt>{t("可用交互")}</dt><dd>{host.capabilities.approval || host.capabilities.toolGate ? mode : t("在宿主中处理")}</dd>
+                                <dt>{t("事件")}</dt><dd>{host.events.join(" · ")}</dd>
                               </dl>
                             </details>
                           </>}
                           {host.id === "codex" && <>
                             <div className="host-controls">
                               <button type="button" className="ghost-btn" disabled={busy || checkingCodex || !hookCommand}
-                                onClick={() => void checkCodex()}>{checkingCodex ? "检测中…" : "测试 Codex CLI 加载"}</button>
-                              <span>使用临时配置，不启动模型会话</span>
+                                onClick={() => void checkCodex()}>{checkingCodex ? t("检测中…") : t("测试 Codex CLI 加载")}</button>
+                              <span>{t("使用临时配置，不启动模型会话")}</span>
                             </div>
-                            {codexCheck && <div className="host-note" role="status">{codexCheck}</div>}
+                            {codexCheck && <div className="host-note" role="status">{translateDiagnostic(t, codexCheck)}</div>}
                             <details className="host-checks">
-                              <summary>Codex app-server · {settings.codexAppServerInteractions ? "已开启" : "未开启"}</summary>
+                              <summary>Codex app-server · {settings.codexAppServerInteractions ? t("已开启") : t("未开启")}</summary>
                               <label className="host-bridge">
                                 <input type="checkbox" checked={settings.codexAppServerInteractions}
                                   disabled={!ready || (!settings.codexAppServerInteractions && !host.probeOk)}
                                   onChange={(event) => void update({ codexAppServerInteractions: event.target.checked })} />
-                                接收命令审批、文件审批和提问
-                              </label>
-                              <div className="host-note">在支持 stdio 的客户端中将启动命令设为下方命令，确保客户端可找到 codex。仅适用于通过此命令启动的会话。</div>
+                                {t("接收命令审批、文件审批和提问")}</label>
+                              <div className="host-note">{t("在支持 stdio 的客户端中将启动命令设为下方命令，确保客户端可找到 codex。仅适用于通过此命令启动的会话。")}</div>
                               {hookCommand && <div className="ingress-box">
                                 <code>{hookCommand} --codex-app-server</code>
-                                <button className="copy-btn" type="button" onClick={() => void copy(hookCommand + " --codex-app-server")}>复制</button>
+                                <button className="copy-btn" type="button" onClick={() => void copy(hookCommand + " --codex-app-server")}>{t("复制")}</button>
                               </div>}
                             </details>
                           </>}
@@ -774,24 +787,21 @@ export function Settings() {
             </div>
 
             <div className="section">
-              <div className="section-label">通用 HTTP / CLI</div>
+              <div className="section-label">{t("通用 HTTP / CLI")}</div>
               <div className="panel">
                 <div className="row">
                   <div className="row-main">
                     <div className="row-desc" style={{ marginTop: 0, marginBottom: 9 }}>
-                      只监听回环地址，写入事件需要 Bearer token。任何脚本或宿主都能通过它把状态送给灵动岛。
-                    </div>
+                      {t("只监听回环地址，写入事件需要 Bearer token。任何脚本或宿主都能通过它把状态送给灵动岛。")}</div>
                     <div className="ingress-box">
                       <code>{baseUrl}</code>
                       <button type="button" className="copy-btn" onClick={() => void copy(baseUrl)}>
-                        复制入口地址
-                      </button>
+                        {t("复制入口地址")}</button>
                     </div>
                     <div className="ingress-box" style={{ marginTop: 7 }}>
                       <code>{baseUrl}/v1/events</code>
                       <button type="button" className="copy-btn" onClick={() => void copy(baseUrl + "/v1/events")}>
-                        复制事件地址
-                      </button>
+                        {t("复制事件地址")}</button>
                     </div>
                     <div className="ingress-box" style={{ marginTop: 7 }}>
                       <code>
@@ -805,22 +815,19 @@ export function Settings() {
                         disabled={!runtime}
                         onClick={() => runtime && void copy(runtime.token)}
                       >
-                        复制 token
-                      </button>
+                        {t("复制 token")}</button>
                     </div>
                     {runtime && (
                       <div className="host-path" style={{ whiteSpace: "normal" }}>
-                        运行时信息：{runtime.dataDir}/runtime/ingress.json（权限 0600）
-                      </div>
+                        {t("运行时信息：")}{runtime.dataDir}{t("/runtime/ingress.json（权限 0600）")}</div>
                     )}
                   </div>
                 </div>
                 <div className="row">
                   <div className="row-main">
-                    <div className="row-title">不需要宿主也能接入</div>
+                    <div className="row-title">{t("不需要宿主也能接入")}</div>
                     <div className="row-desc">
-                      任何语言、任何 Agent 都可以 POST 到本地入口。完整事件类型见 docs/architecture.md。
-                    </div>
+                      {t("任何语言、任何 Agent 都可以 POST 到本地入口。完整事件类型见 docs/architecture.md。")}</div>
                   </div>
                   <button
                     type="button"
@@ -828,20 +835,18 @@ export function Settings() {
                     disabled={!runtime}
                     onClick={() => runtime && void copy(curlExample)}
                   >
-                    <CopyIcon /> 复制 curl 示例
-                  </button>
+                    <CopyIcon /> {t("复制 curl 示例")}</button>
                 </div>
                 <div className="row" style={{ paddingTop: 11, paddingBottom: 12 }}>
                   <div className="ingress-box" style={{ width: "100%" }}>
-                     <code>{hookCommand || hookError || "正在查找 hook 程序…"}</code>
+                     <code>{hookCommand || (hookError && translateDiagnostic(t, hookError)) || t("正在查找 hook 程序…")}</code>
                     <button
                       type="button"
                        className="copy-btn"
                        disabled={!hookCommand}
                        onClick={() => hookCommand && void copy(hookCommand)}
                     >
-                      复制
-                    </button>
+                      {t("复制")}</button>
                   </div>
                 </div>
               </div>
@@ -853,40 +858,38 @@ export function Settings() {
           <>
             <div className="page-head">
               <div>
-                <div className="page-title">桌宠</div>
+                <div className="page-title">{t("桌宠")}</div>
                 <div className="page-sub">
-                  选择陪你工作的伙伴。桌宠包保存在 Islet Pet 自己的数据目录中。
-                </div>
+                  {t("选择陪你工作的伙伴。桌宠包保存在 Islet Pet 自己的数据目录中。")}</div>
               </div>
               <div className="page-actions">
                 <button
                   type="button"
                   className="btn"
-                  onClick={() => void api.openPetsDir().catch((error) => showToast("error", String(error)))}
+                  onClick={() => void api.openPetsDir().catch((error) => showToast("error", translateDiagnostic(t, String(error))))}
                 >
-                  <FolderIcon /> 打开宠物目录
-                </button>
+                  <FolderIcon /> {t("打开宠物目录")}</button>
               </div>
             </div>
 
             <div className="section">
-              <div className="section-label">显示与动效</div>
+              <div className="section-label">{t("显示与动效")}</div>
               <div className="panel">
                 <div className="row">
                   <div className="row-main">
-                    <div className="row-title">显示桌宠</div>
-                    <div className="row-desc">跟随任务状态变化。拖动可调整位置，双击打开设置。</div>
+                    <div className="row-title">{t("显示桌宠")}</div>
+                    <div className="row-desc">{t("跟随任务状态变化。拖动可调整位置，双击打开设置。")}</div>
                   </div>
                   <Toggle
                     checked={settings.petEnabled}
                     onChange={(value) => void update({ petEnabled: value })}
-                    label="显示桌宠"
+                    label={t("显示桌宠")}
                   />
                 </div>
                 <div className="row">
                   <div className="row-main">
-                    <div className="row-title">桌宠大小</div>
-                    <div className="row-desc">当前 {Math.round(settings.petScale * 100)}%</div>
+                    <div className="row-title">{t("桌宠大小")}</div>
+                    <div className="row-desc">{t("当前{0}%", Math.round(settings.petScale * 100))}</div>
                   </div>
                   <input
                     type="range"
@@ -895,18 +898,18 @@ export function Settings() {
                     step={0.05}
                     value={settings.petScale}
                     onChange={(event) => void update({ petScale: Number(event.target.value) })}
-                    aria-label="桌宠大小"
+                    aria-label={t("桌宠大小")}
                   />
                 </div>
                 <div className="row">
                   <div className="row-main">
-                    <div className="row-title">减少动态效果</div>
-                    <div className="row-desc">减小桌宠及伴侣设备的动作幅度。</div>
+                    <div className="row-title">{t("减少动态效果")}</div>
+                    <div className="row-desc">{t("减小桌宠及伴侣设备的动作幅度。")}</div>
                   </div>
                   <Toggle
                     checked={settings.reducedMotion}
                     onChange={(value) => void update({ reducedMotion: value })}
-                    label="减少动态效果"
+                    label={t("减少动态效果")}
                   />
                 </div>
               </div>
@@ -914,21 +917,20 @@ export function Settings() {
 
             <div className="section">
               <div className="section-label pet-font-title">
-                文字大小
-                <button type="button" className="pet-font-reset"
+                {t("文字大小")}<button type="button" className="pet-font-reset"
                   disabled={!ready || (settings.petBubbleFontSize === DEFAULT_PET_FONTS.petBubbleFontSize &&
                     settings.petStatusFontSize === DEFAULT_PET_FONTS.petStatusFontSize)}
-                  onClick={() => void update(DEFAULT_PET_FONTS)}>恢复默认字号</button>
+                  onClick={() => void update(DEFAULT_PET_FONTS)}>{t("恢复默认字号")}</button>
               </div>
               <div className="panel">
                 {([
-                  ["petBubbleFontSize", "气泡文字", "有一条提问等你回答", 10, 20],
-                  ["petStatusFontSize", "状态 · 平台", "等你 · Codex", 8, 16],
+                  ["petBubbleFontSize", t("气泡文字"), t("有一条提问等你回答"), 10, 20],
+                  ["petStatusFontSize", t("状态 · 平台"), t("等你 · Codex"), 8, 16],
                 ] as const).map(([field, label, sample, min, max]) => (
                   <label className="row pet-font-row" key={field}>
                     <span className="row-title">{label}</span>
                     <span className="row-main pet-font-sample" style={{ fontSize: settings[field] }} aria-hidden="true">{sample}</span>
-                    <input type="range" aria-label={label + "字号"} disabled={!ready} min={min} max={max}
+                    <input type="range" aria-label={t("{0}字号", label)} disabled={!ready} min={min} max={max}
                       value={settings[field]} onChange={(event) => void update({ [field]: Number(event.target.value) })} />
                     <span className="pet-font-value">{settings[field]} px</span>
                   </label>
@@ -937,7 +939,7 @@ export function Settings() {
             </div>
 
             <div className="section">
-              <div className="section-label">桌宠图鉴 · {pets.length}</div>
+              <div className="section-label">{t("桌宠图鉴 · {0}", pets.length)}</div>
               <div className="pets-grid">
                 {pets.map((pack) => {
                   const selected = settings.petId === pack.id;
@@ -950,10 +952,10 @@ export function Settings() {
                       onClick={() =>
                         void update(
                           { petId: pack.id },
-                          `已选择 ${pack.name}${settings.petEnabled ? "" : "。桌宠当前是隐藏的，可在本页开启「显示桌宠」。"}`,
+                          t("已选择 {0}{1}", pack.name, settings.petEnabled ? "" : t("。桌宠当前是隐藏的，可在本页开启「显示桌宠」。")),
                         )
                       }
-                      title={pack.description}
+                      title={pack.source === "builtin" && pack.description ? t(pack.description) : pack.description}
                     >
                       <div className="pet-thumb">
                         {pack.source === "builtin" ? (
@@ -966,7 +968,7 @@ export function Settings() {
                       </div>
                       <div className="pet-name">{pack.name}</div>
                       <div className="pet-source">
-                        {pack.source === "builtin" ? "内置 · 原创" : "本机宠物包 · 兼容格式"}
+                        {pack.source === "builtin" ? t("内置 · 原创") : t("本机宠物包 · 兼容格式")}
                       </div>
                     </button>
                   );
@@ -978,10 +980,7 @@ export function Settings() {
               <div className="notice">
                 <InfoIcon />
                 <div>
-                  想换宠物？将每个兼容格式的宠物包放在宠物目录的独立子目录中。默认目录是
-                  <code>~/.islet-pet/pets/</code>。桌宠包只从应用自己的目录加载。兼容 1536×1872（9 行）与 1536×2288（11 行）的
-                  spritesheet，映射 9 种状态动画。
-                </div>
+                  {t("想换宠物？将每个兼容格式的宠物包放在宠物目录的独立子目录中。默认目录是")}<code>~/.islet-pet/pets/</code>{t("。桌宠包只从应用自己的目录加载。兼容 1536×1872（9 行）与 1536×2288（11 行）的 spritesheet，映射 9 种状态动画。")}</div>
               </div>
             </div>
           </>
@@ -992,11 +991,11 @@ export function Settings() {
         <div hidden={tab !== "about"}>
           {ready && <UpdateSettings active={tab === "about"} onAvailability={setUpdateAvailable} onInstalling={setInstalling} version={runtime?.version} proxy={settings.updateProxy ?? { mode: "system" }} channel={settings.updateChannel ?? "stable"} autoCheck={settings.autoUpdateCheck ?? true} save={save} />}
           <div className="section">
-            <div className="section-label">本机信息</div>
+            <div className="section-label">{t("本机信息")}</div>
             <div className="panel">
               <div className="row">
                 <div className="row-main">
-                  <div className="row-title">本地入口</div>
+                  <div className="row-title">{t("本地入口")}</div>
                   <div className="row-desc">{baseUrl}</div>
                 </div>
                 <button
@@ -1004,12 +1003,11 @@ export function Settings() {
                   className="btn"
                   onClick={() => void copy(`${baseUrl}/v1/health`)}
                 >
-                  <CopyIcon /> 复制健康检查地址
-                </button>
+                  <CopyIcon /> {t("复制健康检查地址")}</button>
               </div>
               <div className="row">
                 <div className="row-main">
-                  <div className="row-title">数据目录</div>
+                  <div className="row-title">{t("数据目录")}</div>
                   <div className="row-desc">{runtime?.dataDir ?? "~/.islet-pet"}</div>
                 </div>
               </div>
@@ -1018,8 +1016,8 @@ export function Settings() {
         </div>
       </main>
 
-      {toast && <div className={`toast ${toast.kind}`}>{toast.text}</div>}
-      {!ready && <div className="toast">正在读取设置…</div>}
+      {toast && <div className={`toast ${toast.kind}`}>{translateDiagnostic(t, toast.text)}</div>}
+      {!ready && <div className="toast">{t("正在读取设置…")}</div>}
     </div>
   );
 }

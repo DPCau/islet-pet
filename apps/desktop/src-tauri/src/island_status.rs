@@ -9,6 +9,7 @@ use std::collections::HashSet;
 pub struct StatusGroup {
     pub label: &'static str,
     pub meta: String,
+    pub count: Option<usize>,
     pub hosts: Vec<HostId>,
 }
 
@@ -31,6 +32,7 @@ impl From<&AppSnapshot> for IslandStatus {
             .collect();
         let work = (!working.is_empty()).then(|| StatusGroup {
             label: "工作中",
+            count: (working.len() > 1).then_some(working.len()),
             meta: match working.as_slice() {
                 [session] => session.progress.map_or_else(
                     || "运行中".into(),
@@ -56,6 +58,7 @@ impl From<&AppSnapshot> for IslandStatus {
         }
         let pending = (!requests.is_empty()).then(|| StatusGroup {
             label: "待处理",
+            count: Some(requests.len()),
             meta: format!("{} 项", requests.len()),
             hosts: ISLAND_ICON_HOSTS
                 .into_iter()
@@ -68,6 +71,7 @@ impl From<&AppSnapshot> for IslandStatus {
             .collect();
         pending_ids.sort_by(request_order);
         let fallback = StatusGroup {
+            count: None,
             label: match snapshot.pet.mood {
                 PetMood::Idle => "待命中",
                 PetMood::Working => "工作中",

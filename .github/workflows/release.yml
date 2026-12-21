@@ -38,6 +38,9 @@ jobs:
           rustup toolchain install stable --profile minimal --component rustfmt
           rustup default stable
 
+      - name: 验证多语言文档和截图链接
+        run: node scripts/check-docs.mjs
+
       - name: 安装前端依赖
         run: pnpm install --frozen-lockfile
 
@@ -63,6 +66,8 @@ jobs:
           VERSION="${GITHUB_REF_NAME#v}"
           channel=--latest
           if [[ "$PREVIEW" == true ]]; then channel=--prerelease; fi
+          notes=$(mktemp)
+          node scripts/release-notes.mjs "$GITHUB_REF_NAME" > "$notes"
           gh release create "$GITHUB_REF_NAME" --verify-tag "$channel" \
             "release/Islet-Pet-${VERSION}-macOS-arm64.pkg" \
             "release/Islet-Pet-${VERSION}-macOS-arm64.pkg.sha256" \
@@ -71,4 +76,4 @@ jobs:
             "release/Islet-Pet_${VERSION}_aarch64.app.tar.gz" \
             "release/Islet-Pet_${VERSION}_aarch64.app.tar.gz.sig" \
             release/latest.json \
-            --title "Islet Pet ${GITHUB_REF_NAME}" --notes-file "docs/releases/$GITHUB_REF_NAME.md"
+            --title "Islet Pet ${GITHUB_REF_NAME}" --notes-file "$notes"

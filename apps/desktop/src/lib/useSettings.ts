@@ -1,12 +1,16 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { createContext, createElement, useContext, useCallback, useEffect, useRef, useState } from "react";
 import { api, onSettings } from "./api";
 import { createSettingsUpdates } from "./settingsUpdates";
 import { HOST_IDS } from "./hostLabels";
+import { resolveSystemLanguage } from "./i18n";
+import type { ReactNode } from "react";
 import type { Settings, SettingsPatch } from "./types";
 
 export const DEFAULT_PET_FONTS = { petBubbleFontSize: 11, petStatusFontSize: 8 };
 
 const DEFAULT: Settings = {
+  language: "system",
+  systemLanguage: resolveSystemLanguage(typeof navigator === "undefined" ? [] : navigator.languages),
   appearance: "auto",
   updateProxy: { mode: "system" },
   updateChannel: "stable",
@@ -35,7 +39,7 @@ const DEFAULT: Settings = {
   codexAppServerInteractions: false,
 };
 
-export function useSettings() {
+function useSettingsState() {
   const [settings, setSettings] = useState<Settings>(DEFAULT);
   const [ready, setReady] = useState(false);
   const updates = useRef<ReturnType<typeof createSettingsUpdates> | null>(null);
@@ -78,4 +82,16 @@ export function useSettings() {
   }, []);
 
   return { settings, ready, save };
+}
+
+const SettingsContext = createContext<ReturnType<typeof useSettingsState> | null>(null);
+
+export function SettingsProvider({ children }: { children: ReactNode }) {
+  return createElement(SettingsContext.Provider, { value: useSettingsState() }, children);
+}
+
+export function useSettings() {
+  const context = useContext(SettingsContext);
+  if (!context) throw new Error("SettingsProvider is required");
+  return context;
 }

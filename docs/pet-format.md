@@ -1,5 +1,9 @@
 # 兼容桌宠包格式
 
+**简体中文** · [English](pet-format.en.md) · [繁體中文](pet-format.zh-TW.md) · [日本語](pet-format.ja.md)
+
+[返回首页](../README.md)
+
 Islet Pet 参考 Codex 宠物包的清单和图集安排，实现了自己的读取器。格式兼容不等于依赖安装 Codex：应用只读扫描自己的 `~/.islet-pet/pets/`，不读取或写入 `~/.codex`，不读取 `CODEX_HOME`，也不会修改或移动其他应用的宠物包。设置应用数据根目录的 `ISLET_PET_HOME` 时，对应的宠物目录是 `$ISLET_PET_HOME/pets/`。
 
 将每个宠物放在自己的宠物目录下的独立子目录中，然后在「设置 → 桌宠」中选择。可以使用已有的兼容包：手动复制整个宠物包目录到 `~/.islet-pet/pets/` 即可，两边此后各自独立；应用不提供自动导入。没有可用宠物包时仍可使用内置 iPets-default 或 iPets-round，不要求安装 Codex。

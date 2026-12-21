@@ -2,6 +2,8 @@ import React from "react";
 import { createRoot } from "react-dom/client";
 import "./theme.css";
 import { startBoardRenderer } from "./lib/boardRenderer";
+import { SettingsProvider } from "./lib/useSettings";
+import { LocalizationProvider } from "./lib/useLocalization";
 import { Island } from "./windows/Island";
 import { Pet } from "./windows/Pet";
 import { Settings } from "./windows/Settings";
@@ -15,7 +17,11 @@ if (view === "board-renderer") startBoardRenderer();
 else if (container) {
   createRoot(container).render(
     <React.StrictMode>
-      <Root />
+      <SettingsProvider>
+        <LocalizationProvider>
+          <Root />
+        </LocalizationProvider>
+      </SettingsProvider>
     </React.StrictMode>,
   );
 }

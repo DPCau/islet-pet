@@ -1,5 +1,9 @@
 # Islet Pet · DeepSeek Harness 桥接插件
 
+**简体中文** · [English](README.en.md) · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md)
+
+[返回首页](../../README.md)
+
 这是一个可选的 **Host-only** DeepSeek Harness 插件：把 DeepSeek Harness 的提问和逐次工具权限请求显示在 Islet Pet 里，再由 DeepSeek Harness 使用你在 Islet Pet 中填写的回答或做出的决定。
 
 不安装这个插件时，Islet Pet 仍可独立运行；DeepSeek Harness 也继续使用自己的界面和规则。
