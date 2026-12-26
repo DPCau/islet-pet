@@ -332,6 +332,10 @@ impl SettingsStore {
                 *display = IslandDisplaySettings {
                     visible: display.visible,
                     expand_mode: display.expand_mode,
+                    shrink_delay_ms: display.shrink_delay_ms,
+                    menu_enter_delay_ms: display.menu_enter_delay_ms,
+                    menu_exit_delay_ms: display.menu_exit_delay_ms,
+                    menu_move_ms: display.menu_move_ms,
                     ..Default::default()
                 };
             }
@@ -692,6 +696,75 @@ mod tests {
         assert_eq!(displays["internal"].offset, None);
         assert_eq!(displays["external"].visible, Some(false));
         assert_eq!(displays["external"].width, Some(220.));
+    }
+
+    #[test]
+    fn per_display_timing_and_width_survive_reload_and_geometry_reset() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SettingsStore::load(dir.path());
+        let save = |id: &str, patch, reset| {
+            store
+                .save_display(id.into(), serde_json::from_value(patch).unwrap(), reset)
+                .unwrap();
+        };
+        save("outer", json!({"width":182}), false);
+        assert_eq!(
+            store.get().settings.island_displays["outer"].width_limits(),
+            None
+        );
+        save(
+            "outer",
+            json!({
+                "adaptiveWidth":true, "minWidth":112, "maxWidth":260, "menuGap":16,
+                "menuEnterDelayMs":150, "menuExitDelayMs":650, "menuMoveMs":520, "shrinkDelayMs":950
+            }),
+            false,
+        );
+        save("inner", json!({"menuMoveMs":0, "menuExitDelayMs":0}), false);
+        let reload = || {
+            SettingsStore::load(dir.path())
+                .get()
+                .settings
+                .island_displays
+        };
+        let displays = reload();
+        let screen = &displays["outer"];
+        assert_eq!(screen.width_limits(), Some((112., 260.)));
+        assert_eq!(screen.menu_gap, Some(16.));
+        assert_eq!(displays["inner"].menu_move_ms, Some(0));
+        assert_eq!(displays["inner"].menu_exit_delay_ms, Some(0));
+        save("outer", json!({"adaptiveWidth":false}), false);
+        let fixed = &reload()["outer"];
+        assert_eq!(fixed.width_limits(), None);
+        assert_eq!(fixed.width, Some(182.));
+        save("outer", json!({}), true);
+        let reset = &reload()["outer"];
+        assert_eq!(reset.width_limits(), Some((144., 280.)));
+        assert_eq!(reset.width, None);
+        assert_eq!(reset.menu_gap, None);
+        assert_eq!(reset.shrink_delay_ms, Some(950));
+        assert_eq!(reset.menu_enter_delay_ms, Some(150));
+        assert_eq!(reset.menu_exit_delay_ms, Some(650));
+        assert_eq!(reset.menu_move_ms, Some(520));
+    }
+
+    #[test]
+    fn adaptive_limits_and_timing_are_sanitized_before_persisting() {
+        let mut prefs: IslandDisplaySettings = serde_json::from_value(json!({
+            "minWidth": 520, "maxWidth": 42, "menuGap": 100,
+            "menuEnterDelayMs": 6000, "menuExitDelayMs": 6000, "menuMoveMs": 6000, "shrinkDelayMs": 6000
+        })).unwrap();
+        prefs.sanitize();
+        assert_eq!(prefs.width_limits(), Some((480., 480.)));
+        assert_eq!(prefs.menu_gap, Some(32.));
+        assert_eq!(prefs.menu_enter_delay_ms, Some(1000));
+        assert_eq!(prefs.menu_exit_delay_ms, Some(2000));
+        assert_eq!(prefs.menu_move_ms, Some(1000));
+        assert_eq!(prefs.shrink_delay_ms, Some(3000));
+        prefs.min_width = None;
+        prefs.max_width = Some(60.);
+        prefs.sanitize();
+        assert_eq!(prefs.width_limits(), Some((80., 80.)));
     }
 
     #[test]

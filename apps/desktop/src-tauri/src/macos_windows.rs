@@ -2,6 +2,7 @@
 use crate::display::geometry::{at, menu_at, preferred, Display, Rect};
 use crate::display::IslandExpandMode;
 use crate::island_animation::{smooth, FrameTransition, IslandFrame};
+use crate::island_compact::{CompactState, DisplayPreview, RowMetrics, STATUS_HEIGHT};
 use crate::island_status::{rotation::Rotation, IslandStatus, StatusGroup};
 use crate::settings::{IslandDismissMode, IslandMotion, Settings};
 use crate::state::AppState;
@@ -22,12 +23,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 
-const MENU_CLEARANCE: f64 = 6.;
 const DETAIL_WIDTH: f64 = 400.;
-const STATUS_HEIGHT: f64 = 32.;
 const HOVER_OPEN_DELAY: Duration = Duration::from_millis(350);
 const HOVER_CLOSE_DELAY: Duration = Duration::from_millis(300);
-const MENU_EXIT_DELAY: Duration = Duration::from_millis(200);
 
 thread_local! {
     static WINDOWS: RefCell<Windows> = RefCell::new(Windows::default());
@@ -152,20 +150,152 @@ fn center_rect(center: f64, top: f64, width: f64, height: f64) -> Rect {
     }
 }
 
-#[derive(PartialEq)]
-struct LabelLayout {
+// NSTextField has a two-point text inset on each side. Use a dedicated
+// unmounted field so measuring the next page never changes the visible one.
+const FIELD_INSET: f64 = 2.;
+
+#[derive(Clone, Copy, PartialEq)]
+struct TextBounds {
+    width: f64,
+    leading: f64,
+    trailing: f64,
+}
+
+struct TextMeter {
+    field: Retained<NSTextField>,
+    cache: HashMap<String, TextBounds>,
+}
+
+impl TextMeter {
+    fn new(mtm: MainThreadMarker) -> Self {
+        let field = NSTextField::labelWithString(&NSString::from_str(""), mtm);
+        field.setFont(Some(&NSFont::systemFontOfSize(11.)));
+        Self {
+            field,
+            cache: HashMap::new(),
+        }
+    }
+
+    fn measure(&mut self, text: &str) -> TextBounds {
+        if let Some(bounds) = self.cache.get(text) {
+            return *bounds;
+        }
+        self.field.setStringValue(&NSString::from_str(text));
+        let value = self.field.attributedStringValue();
+        let advance = value.size().width;
+        let ink = value.boundingRectWithSize_options_context(
+            NSSize::new(1024., 48.),
+            NSStringDrawingOptions::UsesDeviceMetrics,
+            None,
+        );
+        let bounds = TextBounds {
+            width: advance.ceil().max(1.),
+            leading: ink.origin.x.max(0.),
+            trailing: (advance - ink.origin.x - ink.size.width).max(0.),
+        };
+        if self.cache.len() >= 128 {
+            self.cache.clear();
+        }
+        self.cache.insert(text.to_owned(), bounds);
+        bounds
+    }
+}
+
+#[derive(Clone, PartialEq)]
+struct StatusRow {
     left: String,
     right: String,
-    columns: [Rect; 2],
+    short_meta: Option<(String, TextBounds)>,
     hosts: Vec<HostId>,
-    pending_dot: bool,
+    metrics: RowMetrics,
+    leading: f64,
+    trailing: f64,
+}
+
+impl StatusRow {
+    fn new(
+        group: &StatusGroup,
+        pending_dot: bool,
+        settings: &Settings,
+        meter: &mut TextMeter,
+    ) -> Self {
+        let language = settings.language;
+        let left = language
+            .text(if group.label.is_empty() {
+                "待命中"
+            } else {
+                group.label
+            })
+            .to_owned();
+        let right = if let Some(count) = group.count {
+            language.text("{0} 项").replace("{0}", &count.to_string())
+        } else if group.meta.is_empty() {
+            "⌄".into()
+        } else {
+            language.text(&group.meta).to_owned()
+        };
+        let hosts: Vec<_> = group
+            .hosts
+            .iter()
+            .copied()
+            .filter(|host| {
+                settings.island_show_agent_icons && settings.island_icon_hosts.contains(host)
+            })
+            .collect();
+        let label = meter.measure(&left);
+        let meta = meter.measure(&right);
+        // A very small fixed width can clip both halves. Keep the number,
+        // or omit the redundant "Running" while retaining the work label.
+        let short_meta = group
+            .count
+            .map(|n| n.to_string())
+            .or_else(|| (group.meta == "运行中").then(|| "⌄".to_owned()))
+            .map(|text| {
+                let bounds = meter.measure(&text);
+                (text, bounds)
+            });
+        let metrics = RowMetrics {
+            label: label.width,
+            meta: meta.width,
+            icons: hosts.len(),
+            pending_dot,
+        };
+        Self {
+            left,
+            right,
+            short_meta,
+            hosts,
+            metrics,
+            leading: label.leading,
+            trailing: meta.trailing,
+        }
+    }
+
+    fn width_metrics(&self, meter: &mut TextMeter) -> RowMetrics {
+        let mut metrics = self.metrics;
+        if self.right.ends_with('%') {
+            metrics.meta = metrics.meta.max(meter.measure("100%").width);
+        }
+        metrics
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum LabelArea {
+    Row(f64, f64),
+    Wings([Rect; 2]),
+}
+
+#[derive(PartialEq)]
+struct LabelLayout {
+    row: StatusRow,
+    area: LabelArea,
     scale: f64,
 }
 
 #[derive(Clone, Copy)]
 struct StatusContent<'a> {
-    group: &'a StatusGroup,
-    pending_dot: bool,
+    row: &'a StatusRow,
     opacity: f64,
 }
 
@@ -182,25 +312,6 @@ fn status_columns(frame: Rect, margin: f64, w: f64, h: f64) -> [Rect; 2] {
             x: frame.w - margin - w,
             ..left
         },
-    ]
-}
-
-fn capsule_columns(frame: Rect) -> [Rect; 2] {
-    let inset = 8.;
-    let meta_width = (frame.w * 0.25).clamp(25., 52.);
-    let right = Rect {
-        x: frame.w - inset - meta_width,
-        y: 0.,
-        w: meta_width,
-        h: frame.h,
-    };
-    [
-        Rect {
-            x: inset,
-            w: (right.x - inset - 4.).max(0.),
-            ..right
-        },
-        right,
     ]
 }
 
@@ -236,8 +347,8 @@ struct Overlay {
     right: Retained<NSTextField>,
     dot: Retained<NSView>,
     icons: Vec<(HostId, Retained<NSImageView>)>,
-    restore_after: Option<Instant>,
-    retracted: bool,
+    more: Retained<NSTextField>,
+    compact: CompactState,
     transition: FrameTransition,
     frame: Rect,
     style: Option<(f64, bool, bool)>,
@@ -294,6 +405,9 @@ impl Overlay {
         };
         let left = label();
         let right = label();
+        let more = label();
+        more.setHidden(true);
+        more.setFont(Some(&NSFont::systemFontOfSize(10.)));
         let dot = NSView::new(mtm);
         dot.setWantsLayer(true);
         if let Some(layer) = dot.layer() {
@@ -309,8 +423,8 @@ impl Overlay {
             right,
             dot,
             icons: Vec::new(),
-            restore_after: None,
-            retracted: false,
+            more,
+            compact: CompactState::default(),
             transition: FrameTransition::default(),
             frame: Rect::default(),
             style: None,
@@ -430,19 +544,6 @@ impl Overlay {
         }));
     }
 
-    fn hover(&mut self, in_menu: bool, in_status: bool, now: Instant) {
-        if in_menu || (self.retracted && in_status) {
-            self.retracted = true;
-            self.restore_after = None;
-        } else if self.retracted {
-            let until = self.restore_after.get_or_insert(now + MENU_EXIT_DELAY);
-            if now >= *until {
-                self.retracted = false;
-                self.restore_after = None;
-            }
-        }
-    }
-
     fn hide(&self) {
         if self.panel.isVisible() {
             self.panel.orderOut(None);
@@ -453,6 +554,7 @@ impl Overlay {
         if self.text.take().is_some() {
             self.left.setHidden(true);
             self.right.setHidden(true);
+            self.more.setHidden(true);
             self.dot.setHidden(true);
             for (_, icon) in &self.icons {
                 icon.setHidden(true);
@@ -460,99 +562,141 @@ impl Overlay {
         }
     }
 
-    fn labels(
-        &mut self,
-        content: StatusContent<'_>,
-        columns: [Rect; 2],
-        settings: &Settings,
-        scale: f64,
-    ) {
-        self.left.setAlphaValue(content.opacity);
-        self.right.setAlphaValue(content.opacity);
+    fn capsule(&mut self, content: StatusContent<'_>, frame: Rect, scale: f64) {
+        let area = LabelArea::Row(frame.w, frame.h);
+        // Keep the old marks while the shell grows. Otherwise a single update
+        // flashes several different overflow counts before all the icons fit.
+        if let Some(progress) = self.transition.widening_progress(frame.w) {
+            if let Some(previous) = self.text.as_ref().filter(|p| {
+                matches!(p.area, LabelArea::Row(..)) && p.row.hosts.len() < content.row.hosts.len()
+            }) {
+                let previous = previous.row.clone();
+                if progress < 0.72 {
+                    self.labels(
+                        StatusContent {
+                            row: &previous,
+                            opacity: content.opacity * smooth((0.72 - progress) / 0.46),
+                        },
+                        area,
+                        scale,
+                    );
+                    return;
+                }
+            }
+        }
+        self.labels(content, area, scale);
+    }
+
+    fn labels(&mut self, content: StatusContent<'_>, area: LabelArea, scale: f64) {
+        for field in [&self.left, &self.right, &self.more] {
+            field.setAlphaValue(content.opacity);
+        }
         self.dot.setAlphaValue(content.opacity);
         for (_, icon) in &self.icons {
             icon.setAlphaValue(content.opacity);
         }
-        let layout = LabelLayout {
-            left: settings
-                .language
-                .text(if content.group.label.is_empty() {
-                    "待命中"
-                } else {
-                    content.group.label
-                })
-                .into(),
-            right: if let Some(count) = content.group.count {
-                settings
-                    .language
-                    .text("{0} 项")
-                    .replace("{0}", &count.to_string())
-            } else if content.group.meta.is_empty() {
-                "⌄".into()
-            } else {
-                settings.language.text(&content.group.meta).into()
-            },
-            columns,
-            hosts: content
-                .group
-                .hosts
-                .iter()
-                .copied()
-                .filter(|host| {
-                    settings.island_show_agent_icons && settings.island_icon_hosts.contains(host)
-                })
-                .collect(),
-            pending_dot: content.pending_dot,
-            scale,
-        };
-        if self.text.as_ref() == Some(&layout) {
+        let row = content.row;
+        if self.text.as_ref().is_some_and(|layout| {
+            layout.row == *row && layout.area == area && layout.scale == scale
+        }) {
             return;
         }
-        let [left, right] = columns;
-        let (left_label, placements) =
-            crate::island_status::layout_icons(left, layout.hosts.len(), scale);
-        for (label, text, frame) in [
-            (&self.left, &layout.left, left_label),
-            (
-                &self.right,
-                &layout.right,
-                Rect {
-                    y: right.y + (right.h - 14.) / 2.,
-                    h: 14.,
-                    ..right
-                },
-            ),
-        ] {
-            label.setHidden(frame.w < 10.);
+
+        let field = |label: &NSTextField, text: &str, frame: Rect, align: NSTextAlignment| {
+            label.setHidden(frame.w < 5.);
             label.setFont(Some(&NSFont::systemFontOfSize(frame.h - 3.)));
+            label.setAlignment(align);
             label.setStringValue(&NSString::from_str(text));
             label.setFrame(native(frame));
-        }
-        // Separate the dot from the status text and reserve space only on this page.
-        self.dot.setHidden(!layout.pending_dot);
-        if layout.pending_dot {
-            let text_width = self
-                .left
-                .sizeThatFits(NSSize::new(left_label.w, left_label.h))
-                .width
-                .min((left_label.w - 7.).max(0.));
-            self.left.setFrame(native(Rect {
-                w: (left_label.w - 7.).max(0.),
-                ..left_label
-            }));
-            self.dot.setFrame(native(Rect {
-                x: left_label.x + ((left_label.w - 7.) + text_width) / 2. + 2.,
-                y: left_label.y + (left_label.h - 4.) / 2.,
-                w: 4.,
-                h: 4.,
-            }));
-        }
+        };
+        self.more.setHidden(true);
+        self.dot.setHidden(!row.metrics.pending_dot);
+        let placements = match area {
+            LabelArea::Row(width, height) => {
+                let mut metrics = row.metrics;
+                let (meta, trailing) = if let Some((text, bounds)) = row
+                    .short_meta
+                    .as_ref()
+                    .filter(|_| !metrics.fits_text(width))
+                {
+                    metrics.meta = bounds.width;
+                    (text, bounds.trailing)
+                } else {
+                    (&row.right, row.trailing)
+                };
+                let layout = metrics.layout(width, height, scale);
+                let padded = |r: Rect| Rect {
+                    x: r.x - FIELD_INSET,
+                    w: r.w + FIELD_INSET * 2.,
+                    ..r
+                };
+                // Shift only by whole blank pixels outside the glyphs. The
+                // visible ink then lines up with the opposite icon or text.
+                let pixels = |n: f64| (n * scale).floor() / scale;
+                let mut left = padded(layout.label);
+                if layout.icons.is_empty() && layout.more.is_none() {
+                    left.x -= pixels(row.leading);
+                }
+                let mut right = padded(layout.meta);
+                if layout.meta.w == metrics.meta {
+                    right.x += pixels(trailing);
+                }
+                field(&self.left, &row.left, left, NSTextAlignment::Left);
+                field(&self.right, meta, right, NSTextAlignment::Right);
+                if let Some(dot) = layout.dot {
+                    self.dot.setFrame(native(dot));
+                }
+                if let Some(more) = layout.more {
+                    let count = row.hosts.len() - layout.icons.len();
+                    // Centered NSTextFields have an extra inset on both sides.
+                    self.more.setFrame(native(padded(padded(more))));
+                    self.more
+                        .setStringValue(&NSString::from_str(&format!("+{count}")));
+                    self.more.setHidden(false);
+                }
+                layout.icons
+            }
+            LabelArea::Wings([left, right]) => {
+                let (left_label, placements) =
+                    crate::island_status::layout_icons(left, row.hosts.len(), scale);
+                field(&self.left, &row.left, left_label, NSTextAlignment::Center);
+                field(
+                    &self.right,
+                    &row.right,
+                    Rect {
+                        y: right.y + (right.h - 14.) / 2.,
+                        h: 14.,
+                        ..right
+                    },
+                    NSTextAlignment::Center,
+                );
+                if row.metrics.pending_dot {
+                    let available = (left_label.w - 7.).max(0.);
+                    let text_width = self
+                        .left
+                        .sizeThatFits(NSSize::new(left_label.w, left_label.h))
+                        .width
+                        .min(available);
+                    self.left.setFrame(native(Rect {
+                        w: available,
+                        ..left_label
+                    }));
+                    self.dot.setFrame(native(Rect {
+                        x: left_label.x + (available + text_width) / 2. + 2.,
+                        y: left_label.y + (left_label.h - 4.) / 2.,
+                        w: 4.,
+                        h: 4.,
+                    }));
+                }
+                placements
+            }
+        };
         for (_, icon) in &self.icons {
             icon.setHidden(true);
         }
         if let Some(view) = self.panel.contentView() {
             let mtm = view.mtm();
-            for (host, frame) in layout.hosts.iter().zip(placements) {
+            for (host, frame) in row.hosts.iter().zip(placements) {
                 let icon = if let Some((_, icon)) = self.icons.iter().find(|(key, _)| key == host) {
                     icon
                 } else {
@@ -568,7 +712,11 @@ impl Overlay {
                 icon.setHidden(false);
             }
         }
-        self.text = Some(layout);
+        self.text = Some(LabelLayout {
+            row: row.clone(),
+            area,
+            scale,
+        });
     }
 }
 
@@ -639,6 +787,7 @@ struct Windows {
     cameras: HashMap<String, Overlay>,
     status_model: IslandStatus,
     rotation: Rotation,
+    meter: Option<TextMeter>,
     rotation_interval: Duration,
     sequence: u64,
     hover_target: Option<String>,
@@ -650,7 +799,7 @@ struct Windows {
     system_reduced: bool,
     low_power: bool,
     motion_observers: Vec<Retained<ProtocolObject<dyn NSObjectProtocol>>>,
-    preview: Option<(String, Instant)>,
+    preview: Option<DisplayPreview>,
     last_pointer: Option<NSPoint>,
     detail_height: f64,
     pet_scale: f64,
@@ -716,11 +865,7 @@ impl Windows {
     fn paint(&mut self, app: &AppHandle, settings: &Settings, mtm: MainThreadMarker) {
         let pointer = NSEvent::mouseLocation();
         let now = Instant::now();
-        if self
-            .preview
-            .as_ref()
-            .is_some_and(|(_, until)| now >= *until)
-        {
+        if self.preview.as_mut().is_some_and(|p| !p.advance(now)) {
             self.preview = None;
         }
         let motion = settings.effective_island_motion(self.system_reduced, self.low_power);
@@ -734,22 +879,34 @@ impl Windows {
         self.rotation_interval = interval;
         self.rotation.update(&self.status_model, now, interval);
         let (group, pending_dot, opacity) = self.rotation.sample(&self.status_model, now, motion);
-        let content = StatusContent {
-            group,
-            pending_dot,
-            opacity,
+        let meter = self.meter.get_or_insert_with(|| TextMeter::new(mtm));
+        let row = StatusRow::new(group, pending_dot, settings, meter);
+        let content = StatusContent { row: &row, opacity };
+        // Reserve both rotation pages, even while the old one is fading out.
+        let status = &self.status_model;
+        let metrics = |g: &StatusGroup, dot: bool, meter: &mut TextMeter| {
+            if g == group && dot == pending_dot {
+                row.width_metrics(meter)
+            } else {
+                StatusRow::new(g, dot, settings, meter).width_metrics(meter)
+            }
         };
+        let work = status
+            .work
+            .as_ref()
+            .map(|g| metrics(g, status.pending.is_some(), meter));
+        let pending = status.pending.as_ref().map(|g| metrics(g, false, meter));
+        let fallback =
+            (work.is_none() && pending.is_none()).then(|| metrics(&status.fallback, false, meter));
+        let pages = [work, pending, fallback];
         let menu = menu_at(&self.displays, pointer.x, pointer.y);
         CATransaction::begin();
         CATransaction::setDisableActions(true);
         for display in &self.displays {
             let id = &display.id;
             let open = self.detail.as_ref().filter(|detail| &detail.display == id);
-            let preview = self
-                .preview
-                .as_ref()
-                .is_some_and(|(target, _)| target == id);
-            let active = preview || self.status_model.active;
+            let preview = self.preview.as_ref().filter(|p| p.display == *id);
+            let active = preview.is_some() || self.status_model.active;
             let hidden = !visible(display, settings) || (settings.island_idle_hidden && !active);
             if hidden && open.is_none() && !self.chrome.get(id).is_some_and(|c| c.panel.isVisible())
             {
@@ -757,14 +914,21 @@ impl Windows {
             }
             let defaults = Default::default();
             let prefs = settings.island_displays.get(id).unwrap_or(&defaults);
-            let body = display.island(prefs);
+
             let notch = display.camera.is_some();
             let chrome = self
                 .chrome
                 .entry(id.clone())
                 .or_insert_with(|| Overlay::new(mtm));
-            let status_top = status_top(display, body);
-            let below = status_frame(display, body);
+            let height = prefs.height.unwrap_or((display.bar - 4.).max(16.));
+            let required = pages
+                .iter()
+                .flatten()
+                .map(|row| row.preferred_width(height))
+                .fold(0., f64::max);
+            let body = chrome.compact.position(now, display, prefs, required);
+            let below = chrome.compact.lowered;
+            let status_top = below.top();
             let in_status = pointer.x >= below.x
                 && pointer.x < below.right()
                 && pointer.y >= below.y
@@ -773,44 +937,16 @@ impl Windows {
                     .displays
                     .iter()
                     .any(|other| other.id != *id && other.frame.contains(pointer.x, pointer.y));
-            chrome.hover(menu.is_some_and(|screen| screen.id == *id), in_status, now);
-            let radius = prefs
-                .radius
-                .unwrap_or(if notch { 12. } else { body.h / 2. });
-            let wing = if notch && active && !chrome.retracted {
-                prefs
-                    .wing
-                    .unwrap_or(56.)
-                    .min(body.x - display.frame.x)
-                    .min(display.frame.right() - body.right())
-            } else {
-                0.
-            };
-            let show_status = notch && (chrome.retracted || (active && wing < 40.));
-            let mut compact = IslandFrame::compact(body, radius);
-            if notch {
-                let down = if show_status {
-                    body.y - below.y
-                } else if active {
-                    prefs.down.unwrap_or(4.)
-                } else {
-                    0.
-                };
-                compact.bounds =
-                    center_rect(body.center(), body.top(), body.w + 2. * wing, body.h + down);
-                compact.wings = if wing >= 40. { 1. } else { 0. };
-                compact.status = if show_status { 1. } else { 0. };
-                if chrome.retracted
-                    && display
-                        .camera
-                        .is_some_and(|camera| body.x != camera.x || body.w != camera.w)
-                {
-                    compact.menu_clip = 1.;
-                }
-            } else if chrome.retracted {
-                compact.bounds = below;
-            }
-            let mut invisible = IslandFrame::compact(body, radius);
+            let moved = chrome.compact.hover(
+                now,
+                menu.is_some_and(|screen| screen.id == *id)
+                    || preview.is_some_and(DisplayPreview::in_menu),
+                in_status,
+                prefs,
+            );
+            let mut compact = chrome.compact.target(display, body, prefs, active);
+            let show_status = compact.status > 0.;
+            let mut invisible = IslandFrame::compact(body, compact.radius);
             invisible.opacity = 0.;
             if hidden {
                 compact = invisible;
@@ -831,7 +967,16 @@ impl Windows {
                         compact
                     });
             }
-            let mut shape = chrome.transition.update(now, target, motion);
+            let mut shape = if moved && open.is_none() && !hidden {
+                chrome.transition.update_menu(
+                    now,
+                    target,
+                    motion,
+                    Some(prefs.menu_move_ms.unwrap_or(240)),
+                )
+            } else {
+                chrome.transition.update(now, target, motion)
+            };
             shape.bounds = display.frame.contain(shape.bounds);
             let frame = shape.bounds;
             let settled = !chrome.transition.running();
@@ -839,8 +984,7 @@ impl Windows {
             closed |= closing && settled;
             if hidden && collapsed && settled {
                 chrome.hide();
-                chrome.retracted = false;
-                chrome.restore_after = None;
+                chrome.compact = CompactState::default();
                 if let Some(panel) = self.status.get(id) {
                     panel.hide();
                 }
@@ -855,7 +999,7 @@ impl Windows {
             let interactive = collapsed
                 && !hidden
                 && !notch
-                && chrome.retracted
+                && chrome.compact.retracted
                 && frame.top() <= display.frame.top() - display.bar;
             chrome.panel.setAlphaValue(shape.opacity);
             chrome.draw(frame, shape.radius, notch, interactive);
@@ -879,7 +1023,7 @@ impl Windows {
                 ..content
             };
             if !notch {
-                chrome.labels(content, capsule_columns(frame), settings, display.scale);
+                chrome.capsule(content, frame, display.scale);
                 if let Some(panel) = self.status.get(id) {
                     panel.hide();
                 }
@@ -897,8 +1041,7 @@ impl Windows {
                             * smooth((drawn_wing - 30.) / 10.),
                         ..content
                     },
-                    status_columns(frame, 3., drawn_wing - 6., body.h),
-                    settings,
+                    LabelArea::Wings(status_columns(frame, 3., drawn_wing - 6., body.h)),
                     display.scale,
                 );
             } else {
@@ -930,8 +1073,7 @@ impl Windows {
                             * smooth((visible_height - 14.) / 12.),
                         ..content
                     },
-                    capsule_columns(region),
-                    settings,
+                    LabelArea::Row(region.w, region.h),
                     display.scale,
                 );
             } else if let Some(panel) = self.status.get(id) {
@@ -1062,7 +1204,7 @@ impl Windows {
         self.paint(app, settings, mtm);
     }
 
-    fn hover_display(&self, settings: &Settings, pointer: NSPoint) -> Option<&Display> {
+    fn hover_display(&self, pointer: NSPoint) -> Option<&Display> {
         let display = self
             .displays
             .iter()
@@ -1083,15 +1225,9 @@ impl Windows {
         // pointer after it has stopped moving. Start the dwell on entry into
         // that area without waiting for the native click target to catch up.
         let lowered = self.chrome.get(&display.id).is_some_and(|chrome| {
-            if !chrome.panel.isVisible() || !chrome.retracted {
-                return false;
-            }
-            let defaults = Default::default();
-            let prefs = settings
-                .island_displays
-                .get(&display.id)
-                .unwrap_or(&defaults);
-            status_frame(display, display.island(prefs)).contains(pointer.x, pointer.y)
+            chrome.panel.isVisible()
+                && chrome.compact.retracted
+                && chrome.compact.lowered.contains(pointer.x, pointer.y)
         });
         (hit(self.cameras.get(&display.id), 8.)
             || hit(self.status.get(&display.id), 0.)
@@ -1149,7 +1285,7 @@ impl Windows {
         }
 
         let target = self
-            .hover_display(settings, pointer)
+            .hover_display(pointer)
             .map(|display| display.id.clone());
         if self.hover_target != target {
             self.hover_target = target;
@@ -1431,28 +1567,6 @@ fn preferred_visible<'a>(displays: &'a [Display], settings: &Settings) -> Option
         .or_else(|| displays.iter().find(|s| visible(s, settings)))
 }
 
-fn status_top(display: &Display, body: Rect) -> f64 {
-    let top = body.y.min(display.frame.top() - display.bar);
-    if display.camera.is_some() {
-        top
-    } else {
-        top - MENU_CLEARANCE
-    }
-}
-
-fn status_frame(display: &Display, body: Rect) -> Rect {
-    center_rect(
-        body.center(),
-        status_top(display, body),
-        body.w,
-        if display.camera.is_some() {
-            STATUS_HEIGHT
-        } else {
-            body.h
-        },
-    )
-}
-
 pub fn setup(app: &AppHandle) {
     let mtm = MainThreadMarker::new().expect("AppKit setup on main thread");
     if let Some(handle) = app.get_webview_window("pet") {
@@ -1653,13 +1767,10 @@ pub fn setup(app: &AppHandle) {
             if pointer_changed
                 || hover_due
                 || rotation_due
-                || windows
-                    .preview
-                    .as_ref()
-                    .is_some_and(|(_, until)| now >= *until)
+                || windows.preview.as_ref().is_some_and(|p| p.due(now))
                 || windows.chrome.values().any(|panel| {
                     (panel.panel.isVisible() && panel.transition.running())
-                        || panel.restore_after.is_some_and(|until| now >= until)
+                        || panel.compact.due(now)
                 })
             {
                 let settings = owner.state::<Arc<AppState>>().settings.get().settings;
@@ -1748,8 +1859,33 @@ pub fn hide(app: &AppHandle) {
 
 pub fn preview(display: &str) {
     with_windows(|windows| {
-        windows.preview = Some((display.into(), Instant::now() + Duration::from_secs(3)));
+        windows.preview = Some(DisplayPreview::geometry(display, Instant::now()));
     });
+}
+
+pub fn preview_menu(app: &AppHandle, id: &str) -> Result<(), String> {
+    let settings = app.state::<Arc<AppState>>().settings.get().settings;
+    with_windows(|windows| {
+        if !windows
+            .displays
+            .iter()
+            .any(|d| d.id == id && visible(d, &settings))
+        {
+            return Err("没有启用灵动岛的显示器".into());
+        }
+        if windows
+            .detail
+            .as_ref()
+            .is_some_and(|d| d.display == id && !d.closing)
+        {
+            return Err("请先收起此屏的灵动岛详情。".into());
+        }
+        let defaults = Default::default();
+        let prefs = settings.island_displays.get(id).unwrap_or(&defaults);
+        windows.preview = Some(DisplayPreview::menu(id, Instant::now(), prefs));
+        windows.paint(app, &settings, MainThreadMarker::new().unwrap());
+        Ok(())
+    })
 }
 
 pub fn size(app: &AppHandle, height: f64) {

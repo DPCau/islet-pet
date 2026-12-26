@@ -193,6 +193,14 @@ export interface IslandDisplaySettings {
   visible?: boolean | null;
   expandMode?: "hover" | "click" | null;
   width?: number | null;
+  adaptiveWidth?: boolean | null;
+  minWidth?: number | null;
+  maxWidth?: number | null;
+  shrinkDelayMs?: number | null;
+  menuEnterDelayMs?: number | null;
+  menuExitDelayMs?: number | null;
+  menuMoveMs?: number | null;
+  menuGap?: number | null;
   height?: number | null;
   offset?: number | null;
   radius?: number | null;
