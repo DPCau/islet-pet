@@ -234,6 +234,14 @@
 .island-icon-platforms { width: 100%; padding: 0; margin: 0; border: 0; display: grid; grid-template-columns: repeat(auto-fit,minmax(135px,1fr)); gap: 10px; }
 .island-icon-platforms legend { margin-bottom: 10px; }
 .island-icon-platforms label { display: flex; align-items: center; gap: 6px; }
+.display-group { background: var(--canvas); padding-block: 10px; min-height: 44px; }
+.display-group .row-title { font-weight: 600; }
+.settings-root .display-reset { color: var(--accent); font-size: 12px; padding: 3px 0 3px 8px; }
+.display-reset:enabled:hover { text-decoration: underline; }
+.display-slider { padding-block: 10px; min-height: 46px; }
+.display-value { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.display-actions { flex-direction: column; align-items: stretch; gap: 10px; }
+.display-actions .row-actions { justify-content: space-between; }
 .ingress-box { display: flex; align-items: center; gap: 10px; justify-content: space-between; background: var(--canvas); padding: 6px 10px; border-radius: 7px; }
 .ingress-box code, .host-file, .device-id { font-family: var(--font-mono); font-size: 12px; overflow-wrap: anywhere; user-select: text; }
 .host-path { margin-top: 8px; font-size: 12px; }

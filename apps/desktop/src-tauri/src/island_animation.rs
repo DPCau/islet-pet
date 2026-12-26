@@ -1,6 +1,6 @@
 //! Keep one silhouette from the compact state through the detail view.
 use crate::{display::geometry::Rect, settings::IslandMotion};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct IslandFrame {
@@ -95,11 +95,21 @@ pub struct FrameTransition {
     target: Option<IslandFrame>,
     start: Option<(Instant, IslandFrame)>,
     motion: IslandMotion,
+    menu_until: Option<Instant>,
 }
 
 impl FrameTransition {
     pub fn running(&self) -> bool {
         self.start.is_some()
+    }
+
+    /// Delay a larger icon group until the compact row has space for it.
+    pub fn widening_progress(&self, width: f64) -> Option<f64> {
+        let (_, start) = self.start?;
+        let target = self.target?;
+        let delta = target.bounds.w - start.bounds.w;
+        (start.detail == 0. && target.detail == 0. && delta > 1.)
+            .then(|| ((width - start.bounds.w) / delta).clamp(0., 1.))
     }
 
     pub fn update(
@@ -108,13 +118,41 @@ impl FrameTransition {
         target: IslandFrame,
         motion: IslandMotion,
     ) -> IslandFrame {
+        self.update_menu(now, target, motion, None)
+    }
+
+    /// Pass a duration only when the pointer changes the compact destination.
+    /// If content changes in flight, retain the original arrival time.
+    pub fn update_menu(
+        &mut self,
+        now: Instant,
+        target: IslandFrame,
+        motion: IslandMotion,
+        move_ms: Option<u16>,
+    ) -> IslandFrame {
         let current = self.sample(now);
         if self.target != Some(target) || self.motion != motion {
+            if target.detail != 0.
+                || target.opacity != 1.
+                || current.is_some_and(|frame| frame.detail != 0.)
+            {
+                self.menu_until = None;
+            } else if let Some(ms) = move_ms {
+                let ms = if motion == IslandMotion::Reduced {
+                    ms.min(140)
+                } else {
+                    ms
+                };
+                self.menu_until = Some(now + Duration::from_millis(ms.into()));
+            }
             self.target = Some(target);
             self.motion = motion;
             self.start = current
                 .filter(|frame| *frame != target)
                 .map(|frame| (now, frame));
+            if self.start.is_none() {
+                self.menu_until = None;
+            }
         }
         self.sample(now).unwrap_or(target)
     }
@@ -122,6 +160,7 @@ impl FrameTransition {
     pub fn reset(&mut self, frame: IslandFrame) {
         self.target = Some(frame);
         self.start = None;
+        self.menu_until = None;
     }
 
     fn sample(&mut self, now: Instant) -> Option<IslandFrame> {
@@ -131,31 +170,42 @@ impl FrameTransition {
         };
         let growing = target.detail >= initial.detail
             && (target.bounds.h > initial.bounds.h || target.bounds.w > initial.bounds.w);
-        let duration = match self.motion {
-            IslandMotion::Off => 0.,
-            IslandMotion::Reduced => 0.14,
-            IslandMotion::Spring if growing => 0.38,
-            IslandMotion::Spring => 0.28,
+        let resize = target.detail == 0.
+            && initial.detail == 0.
+            && target.bounds.h == initial.bounds.h
+            && target.bounds.w != initial.bounds.w;
+        let menu = self
+            .menu_until
+            .map(|end| end.saturating_duration_since(since).as_secs_f64());
+        let duration = match (self.motion, menu) {
+            (IslandMotion::Off, _) => 0.,
+            (IslandMotion::Reduced, value) => value.unwrap_or(0.14).min(0.14),
+            (_, Some(seconds)) => seconds,
+            (_, _) if resize => 0.24,
+            (_, _) if growing => 0.38,
+            _ => 0.28,
         };
         let elapsed = now.saturating_duration_since(since).as_secs_f64();
         if elapsed >= duration {
             self.start = None;
+            self.menu_until = None;
             return Some(target);
         }
         let t = elapsed / duration;
-        let progress = if self.motion == IslandMotion::Spring && growing {
-            let phase = 7.3 * t;
-            let response = 1. - (-7.2 * t).exp() * (phase.cos() + (7.2 / 7.3) * phase.sin());
-            // Stop after the first rebound. A second, subpixel dip would briefly
-            // re-create the status panel after its opacity had already reached zero.
-            if phase > std::f64::consts::PI {
-                response.max(1.)
+        let progress =
+            if self.motion == IslandMotion::Spring && growing && menu.is_none() && !resize {
+                let phase = 7.3 * t;
+                let response = 1. - (-7.2 * t).exp() * (phase.cos() + (7.2 / 7.3) * phase.sin());
+                // Stop after the first rebound. A second, subpixel dip would briefly
+                // re-create the status panel after its opacity had already reached zero.
+                if phase > std::f64::consts::PI {
+                    response.max(1.)
+                } else {
+                    response
+                }
             } else {
-                response
-            }
-        } else {
-            smooth(t)
-        };
+                smooth(t)
+            };
         Some(initial.interpolate(target, progress))
     }
 }
@@ -164,6 +214,137 @@ impl FrameTransition {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn menu_timing_respects_motion_and_does_not_leak_into_details() {
+        let now = Instant::now();
+        let up = IslandFrame::compact(
+            Rect {
+                x: -72.,
+                y: 970.,
+                w: 144.,
+                h: 26.,
+            },
+            13.,
+        );
+        let down = IslandFrame::compact(
+            Rect {
+                y: 936.,
+                ..up.bounds
+            },
+            13.,
+        );
+        for (motion, requested, actual) in [
+            (IslandMotion::Spring, 520, 520),
+            (IslandMotion::Spring, 0, 0),
+            (IslandMotion::Off, 520, 0),
+            (IslandMotion::Reduced, 1000, 140),
+            (IslandMotion::Reduced, 60, 60),
+        ] {
+            let mut transition = FrameTransition::default();
+            transition.reset(up);
+            transition.update_menu(now, down, motion, Some(requested));
+            if actual > 0 {
+                let middle =
+                    transition.update(now + Duration::from_millis(actual / 2), down, motion);
+                assert_eq!(middle.bounds.y, 953.);
+            }
+            assert_eq!(
+                transition.update(now + Duration::from_millis(actual), down, motion),
+                down
+            );
+            assert!(!transition.running());
+        }
+        let mut reduced = FrameTransition::default();
+        reduced.reset(up);
+        reduced.update_menu(now, down, IslandMotion::Reduced, Some(1000));
+        let mut wider = down;
+        wider.bounds.w += 40.;
+        wider.bounds.x -= 20.;
+        reduced.update(
+            now + Duration::from_millis(90),
+            wider,
+            IslandMotion::Reduced,
+        );
+        assert_eq!(
+            reduced.update(
+                now + Duration::from_millis(140),
+                wider,
+                IslandMotion::Reduced
+            ),
+            wider
+        );
+        let mut transition = FrameTransition::default();
+        transition.reset(up);
+        transition.update_menu(now, down, IslandMotion::Spring, Some(1000));
+        let opened = now + Duration::from_millis(200);
+        let detail = IslandFrame::expanded(Rect {
+            x: -200.,
+            y: 500.,
+            w: 400.,
+            h: 500.,
+        });
+        transition.update(opened, detail, IslandMotion::Spring);
+        assert_eq!(
+            transition.update(
+                opened + Duration::from_millis(380),
+                detail,
+                IslandMotion::Spring
+            ),
+            detail
+        );
+    }
+
+    #[test]
+    fn compact_resize_stays_centered_and_a_menu_reversal_starts_at_the_last_pixel() {
+        let now = Instant::now();
+        let compact = |w: f64, y| {
+            IslandFrame::compact(
+                Rect {
+                    x: -200. - w / 2.,
+                    y,
+                    w,
+                    h: 26.,
+                },
+                13.,
+            )
+        };
+        let motion = IslandMotion::Spring;
+        let mut animation = FrameTransition::default();
+        animation.reset(compact(144., 972.));
+        let wide = compact(216., 972.);
+        let mut previous = 144.;
+        for ms in 0..=240 {
+            let frame = animation.update(now + Duration::from_millis(ms), wide, motion);
+            assert!((previous..=216.).contains(&frame.bounds.w));
+            assert!((frame.bounds.center() + 200.).abs() < 1e-7);
+            previous = frame.bounds.w;
+        }
+        assert_eq!(previous, 216.);
+        let enter = now + Duration::from_secs(1);
+        let lower = compact(216., 938.);
+        animation.update_menu(enter, lower, motion, Some(520));
+        let change = enter + Duration::from_millis(120);
+        let resized = compact(144., 938.);
+        let visible = animation.update(change, lower, motion);
+        assert_eq!(animation.update(change, resized, motion), visible);
+        assert_eq!(
+            animation.update(enter + Duration::from_millis(520), resized, motion),
+            resized
+        );
+        let exit = enter + Duration::from_secs(1);
+        animation.update_menu(exit, wide, motion, Some(280));
+        let reverse = exit + Duration::from_millis(70);
+        let visible = animation.update(reverse, wide, motion);
+        assert_eq!(
+            animation.update_menu(reverse, resized, motion, Some(280)),
+            visible
+        );
+        assert_eq!(
+            animation.update(reverse + Duration::from_millis(280), resized, motion),
+            resized
+        );
+    }
 
     #[test]
     fn notch_close_never_undershoots_the_current_silhouette() {

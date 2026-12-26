@@ -6,6 +6,8 @@ mod hosts;
 mod ingress;
 #[cfg(any(target_os = "macos", test))]
 mod island_animation;
+#[cfg(any(target_os = "macos", test))]
+mod island_compact;
 mod island_status;
 mod locale;
 mod macos_security;
@@ -701,6 +703,17 @@ fn show_settings(app: &AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn preview_island_menu(app: AppHandle, id: String) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    return macos_windows::preview_menu(&app, &id);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (app, id);
+        Ok(())
+    }
+}
+
+#[tauri::command]
 fn show_island(app: AppHandle, display_id: Option<String>) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     {
@@ -1042,6 +1055,7 @@ pub fn run() {
             get_island_presentation,
             take_board_handoff,
             save_island_display,
+            preview_island_menu,
             set_island_size,
             open_settings,
             show_island,

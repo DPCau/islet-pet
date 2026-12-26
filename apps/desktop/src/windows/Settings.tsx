@@ -3,6 +3,7 @@ import { useTranslation } from "../lib/useLocalization";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { api, nativeMacWindows } from "../lib/api";
+import { DEFAULT_ISLAND_TIMING, displaySliderPatch, displayWidth, resetDisplayGeometry, type DisplaySlider } from "../lib/islandDisplay";
 import { drawBuiltinPet } from "../lib/builtinPets";
 import { HOST_IDS, HOST_LABEL, agentIcon } from "../lib/hostLabels";
 import { DEFAULT_PET_FONTS, useSettings } from "../lib/useSettings";
@@ -134,9 +135,11 @@ function IslandDisplayControls({ settings, ready, onError }: {
   const id = display.id;
   const prefs = drafts[id] ?? settings.islandDisplays?.[id] ?? {};
   const camera = display.camera;
+  const width = displayWidth(prefs);
+  const canPreview = ready && settings.islandEnabled && prefs.visible !== false;
 
   const save = (patch: IslandDisplaySettings, reset = false) => {
-    const next = reset ? { visible: prefs.visible, expandMode: prefs.expandMode } : { ...prefs, ...patch };
+    const next = reset ? resetDisplayGeometry(prefs) : { ...prefs, ...patch };
     setDrafts((values) => ({ ...values, [id]: next }));
     pending.current = pending.current.then(async () => {
       try {
@@ -154,17 +157,19 @@ function IslandDisplayControls({ settings, ready, onError }: {
     });
   };
 
-  const slider = (field: "width" | "height" | "offset" | "radius" | "wing" | "down", label: string,
-    fallback: number, min: number, max: number) => (
-    <label className="row" key={field}>
-      <span className="row-main">
-        <span className="row-title">{label}</span>
-        <span className="row-desc"> {Math.round(prefs[field] ?? fallback)} {t("点")}</span>
-      </span>
-      <input type="range" value={prefs[field] ?? Math.round(fallback)} min={min} max={max}
-        disabled={!ready} onChange={(event) => save({ [field]: Number(event.target.value) })} />
-    </label>
-  );
+  const slider = (field: DisplaySlider, label: string, fallback: number, min: number, max: number, step = 1) => {
+    const value = Math.round(prefs[field] ?? fallback);
+    const unit = field.endsWith("Ms") ? t("毫秒") : t("点");
+    return (
+      <label className="row display-slider" key={field}>
+        <span className="row-title row-main">{label}</span>
+        <span className="display-value">{value} {unit}</span>
+        <input type="range" value={value} min={min} max={max} step={step} aria-label={label}
+          aria-valuetext={value + " " + unit} disabled={!ready}
+          onChange={(event) => save(displaySliderPatch(prefs, field, Number(event.target.value)))} />
+      </label>
+    );
+  };
 
   return (
     <div className="section island-display-settings">
@@ -195,20 +200,51 @@ function IslandDisplayControls({ settings, ready, onError }: {
             <option value="click">{t("点击展开")}</option>
           </select>
         </div>
-        <div className="row"><div className="row-title">{camera ? t("刘海校准") : t("菜单栏胶囊")}</div></div>
-        {slider("width", t("宽度"), camera?.w ?? 180, 80, 480)}
+        <div className="row display-group">
+          <div className="row-title">{camera ? t("刘海校准") : t("菜单栏胶囊")}</div>
+          <button type="button" className="display-reset" disabled={!ready}
+            onClick={() => save({}, true)}>{t("恢复自动尺寸")}</button>
+        </div>
+        {!camera && <div className="row">
+          <div className="row-main">
+            <div className="row-title">{t("自适应宽度")}</div>
+            <div className="row-desc">{t("内容增多时向两侧等量展开，减少后等待再收缩。")}</div>
+          </div>
+          <Toggle label={t("自适应宽度")} checked={width.adaptive}
+            onChange={(adaptiveWidth) => save({ adaptiveWidth })} />
+        </div>}
+        {!camera && width.adaptive ? <>
+          {slider("minWidth", t("最小宽度"), width.min, 80, 480)}
+          {slider("maxWidth", t("最大宽度"), width.max, 80, 480)}
+          {slider("shrinkDelayMs", t("收缩等待"), DEFAULT_ISLAND_TIMING.shrinkDelayMs, 0, 3000, 50)}
+        </> : slider("width", t("宽度"), camera?.w ?? 180, 80, 480)}
         {slider("height", t("高度"), camera?.h ?? Math.max(16, display.bar - 4), 16, 80)}
         {slider("offset", t("水平中心偏移"), 0, -160, 160)}
-        {slider("radius", t("圆角半径"), camera ? 12 : Math.max(16, display.bar - 4) / 2, 0, 32)}
+        {slider("radius", t("圆角半径"), camera ? 12 : (prefs.height ?? Math.max(16, display.bar - 4)) / 2, 0, 32)}
         {camera && <>
-          <div className="row"><div className="row-title">{t("状态伸出尺寸")}</div></div>
+          <div className="row display-group"><div className="row-title">{t("状态伸出尺寸")}</div></div>
           {slider("wing", t("左右各伸出"), 56, 0, 144)}
           {slider("down", t("向下伸出"), 4, 0, 48)}
         </>}
-        <div className="row">
-          <button type="button" className="ghost-btn" disabled={!ready} onClick={() => save({}, true)}>{t("恢复自动尺寸")}</button>
-          <button type="button" className="ghost-btn primary" disabled={!settings.islandEnabled || prefs.visible === false}
-            onClick={() => void api.showIsland(id).catch(onError)}>{t("在此屏打开详情")}</button>
+        <div className="row display-group">
+          <div className="row-title">{t("菜单栏让位")}</div>
+          <button type="button" className="display-reset" disabled={!ready}
+            onClick={() => save(DEFAULT_ISLAND_TIMING)}>{t("恢复本屏默认计时")}</button>
+        </div>
+        {slider("menuEnterDelayMs", t("靠近后等待"), DEFAULT_ISLAND_TIMING.menuEnterDelayMs, 0, 1000, 50)}
+        {slider("menuExitDelayMs", t("离开后等待"), DEFAULT_ISLAND_TIMING.menuExitDelayMs, 0, 2000, 50)}
+        {slider("menuMoveMs", t("移动时长"), DEFAULT_ISLAND_TIMING.menuMoveMs, 0, 1000, 20)}
+        {!camera && slider("menuGap", t("让位后距菜单栏"), 6, 0, 32)}
+        <div className="row display-actions">
+          <div className="row-desc">{t("时长越短，移动越快。设为 0 时立即完成。减弱动画时最长为 140 毫秒，关闭动画时直接就位。")}</div>
+          <div className="row-actions">
+            <button type="button" className="ghost-btn" disabled={!canPreview}
+              onClick={() => void pending.current.then(() => api.previewIslandMenu(id)).catch(onError)}>
+              <PlayIcon />{t("预览让位")}
+            </button>
+            <button type="button" className="ghost-btn primary" disabled={!canPreview}
+              onClick={() => void api.showIsland(id).catch(onError)}>{t("在此屏打开详情")}</button>
+          </div>
         </div>
       </div>
     </div>

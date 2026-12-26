@@ -24,7 +24,7 @@ Native hooks notify by default. The Codex question above comes from the [app-ser
 
 **Upgrading from v0.2.1 or later:** download and install from About & Updates. v0.2.0 and earlier lack the built-in update public key; quit the old version and install the current PKG or DMG manually.
 
-1. Download the PKG and checksum into the same directory. Run `shasum -a 256 -c Islet-Pet-0.2.3-macOS-arm64.pkg.sha256` there (replace the example filename with your downloaded version). Confirm the output is `OK`.
+1. Download the PKG and checksum into the same directory. Run `shasum -a 256 -c Islet-Pet-0.2.4-macOS-arm64.pkg.sha256` there (replace the example filename with your downloaded version). Confirm the output is `OK`.
 2. Open the PKG and follow the installer. The app is placed directly in Applications; the DMG is an alternative recovery/install option.
 3. If macOS blocks it, verify the source and use System Settings → Privacy & Security → Open Anyway for the specific file. Keep system-wide protection enabled.
 4. Double-click the pet to open Settings. Choose Preview in the sidebar, then Start a task, Advance to 64%, and Ask a question. No AI host is needed. Reset demo removes only simulated sessions.
@@ -42,6 +42,7 @@ Choose Auto, Light or Dark in General. Auto follows the system; changes are imme
 ![General settings: language, appearance and app access](docs/assets/en/settings-general.png)
 
 - **Dynamic Island:** enable per display, preview on hover or expand on click. On macOS, Dynamic Island → Display & interaction offers Click outside (default, no collapse button) or Click collapse button. Hover previews still close when the pointer leaves; clicking inside pins them open. Size, corners and status transitions animate continuously. Hide when idle, customize icons, motion and notch alignment.
+- **Width and movement** are adjustable for each display under Settings → Dynamic Island → Display. On screens without a notch, set minimum and maximum widths and a delay before shrinking. Preview how the island moves out of the way of the menu bar and adjust its speed and delays.
 - **Desktop Pet:** two built-in looks; drag across displays. Desktop Pet controls visibility, scale, motion and separate font sizes for the bubble and status · platform line. Add compatible [pet packs](docs/pet-format.en.md) under `~/.islet-pet/pets/`.
 
 General → App access controls the Dock and menu bar icons independently. Hiding Dock keeps the app running. The menu bar icon opens Settings with a click and adjusts to the menu bar's light/dark appearance. With both icons hidden, Settings remains accessible from either floating window.
@@ -104,4 +105,4 @@ node --test integrations/deepseek-harness/tests/*.test.mjs
 pnpm package:macos
 ```
 
-[Run from source and isolated verification](docs/desktop-guide.en.md#run-from-source) · [Architecture and event protocol](docs/architecture.en.md) · [Release notes](docs/releases/v0.2.3.en.md) · [MIT license](LICENSE)
+[Run from source and isolated verification](docs/desktop-guide.en.md#run-from-source) · [Architecture and event protocol](docs/architecture.en.md) · [Release notes](docs/releases/v0.2.4.en.md) · [MIT license](LICENSE)

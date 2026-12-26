@@ -36,6 +36,12 @@ On macOS the island sits in the menu bar center. On notched displays it aligns w
 
 Dynamic Island → Display allows per-display hover/click expansion, notch alignment and protrusion. The default hover preview opens after 350 ms and closes 300 ms after leaving. Click the notch, status row or preview to pin details. All displays share one detail panel. In Display & interaction, set Click outside (default, button hidden) or Click collapse button for pinned details. Hide when idle keeps the island available when activity resumes, or open details from display settings.
 
+The capsule and the row below a notch use one line with equal end padding. Icons and status sit on the left, with progress or a count on the right. When space is tight, icons shrink and a `+N` indicator represents additional platforms if it fits.
+
+- **Adaptive width** is available on displays without a notch. The default range is 144–280 pt. Both limits can be set between 80 and 480 pt. The capsule grows equally on both sides of its configured center and waits 400 ms before shrinking (adjustable from 0 to 3,000 ms). Rotation reserves space for the wider group. An existing manual width stays fixed until you enable Adaptive width.
+- **Menu bar clearance** lets you set the approach delay (default 0 ms), return delay (200 ms) and duration of each move (240 ms) for each display. Shorter durations move faster. Displays without a notch also have a gap below the menu bar (default 6 pt). Select Preview movement to try one cycle on the selected display. Reduced motion limits moves to 140 ms. Turning animation off makes moves instant and retains the delays.
+- Restore automatic dimensions keeps your timing. Reset timing for this display restores the shrink and movement timers while keeping the dimensions.
+
 When working and pending coexist, the island rotates every five seconds by default. New requests take priority; an orange dot marks pending requests while the working group is shown. Details prioritize pending items. Each group displays only its unique platform icons. Status display controls interval and platform icons.
 
 Size and corners transition continuously, with status text fading in/out. Notched displays retain bottom corner rounding when collapsed. Animation offers spring, reduced and off modes across displays; by default it honors macOS Reduce Motion and disables animation in Low Power Mode. Each behavior can be disabled separately.

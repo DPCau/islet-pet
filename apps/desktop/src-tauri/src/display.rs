@@ -17,6 +17,14 @@ pub struct IslandDisplaySettings {
     #[serde(rename = "autoExpand", skip_serializing)]
     pub(crate) _legacy_auto_expand: Option<bool>,
     pub width: Option<f64>,
+    pub adaptive_width: Option<bool>,
+    pub min_width: Option<f64>,
+    pub max_width: Option<f64>,
+    pub shrink_delay_ms: Option<u16>,
+    pub menu_enter_delay_ms: Option<u16>,
+    pub menu_exit_delay_ms: Option<u16>,
+    pub menu_move_ms: Option<u16>,
+    pub menu_gap: Option<f64>,
     pub height: Option<f64>,
     pub offset: Option<f64>,
     pub radius: Option<f64>,
@@ -29,6 +37,14 @@ impl IslandDisplaySettings {
         self.visible = patch.visible.or(self.visible);
         self.expand_mode = patch.expand_mode.or(self.expand_mode);
         self.width = patch.width.or(self.width);
+        self.adaptive_width = patch.adaptive_width.or(self.adaptive_width);
+        self.min_width = patch.min_width.or(self.min_width);
+        self.max_width = patch.max_width.or(self.max_width);
+        self.shrink_delay_ms = patch.shrink_delay_ms.or(self.shrink_delay_ms);
+        self.menu_enter_delay_ms = patch.menu_enter_delay_ms.or(self.menu_enter_delay_ms);
+        self.menu_exit_delay_ms = patch.menu_exit_delay_ms.or(self.menu_exit_delay_ms);
+        self.menu_move_ms = patch.menu_move_ms.or(self.menu_move_ms);
+        self.menu_gap = patch.menu_gap.or(self.menu_gap);
         self.height = patch.height.or(self.height);
         self.offset = patch.offset.or(self.offset);
         self.radius = patch.radius.or(self.radius);
@@ -38,21 +54,28 @@ impl IslandDisplaySettings {
 
     #[cfg(target_os = "macos")]
     pub fn changes_geometry(&self) -> bool {
-        [
-            self.width,
-            self.height,
-            self.offset,
-            self.radius,
-            self.wing,
-            self.down,
-        ]
-        .iter()
-        .any(Option::is_some)
+        self.adaptive_width.is_some()
+            || [
+                self.width,
+                self.min_width,
+                self.max_width,
+                self.menu_gap,
+                self.height,
+                self.offset,
+                self.radius,
+                self.wing,
+                self.down,
+            ]
+            .iter()
+            .any(Option::is_some)
     }
 
     pub fn sanitize(&mut self) {
         for (value, min, max) in [
             (&mut self.width, 80., 480.),
+            (&mut self.min_width, 80., 480.),
+            (&mut self.max_width, 80., 480.),
+            (&mut self.menu_gap, 0., 32.),
             (&mut self.height, 16., 80.),
             (&mut self.offset, -160., 160.),
             (&mut self.radius, 0., 32.),
@@ -61,6 +84,26 @@ impl IslandDisplaySettings {
         ] {
             *value = value.filter(|n| n.is_finite()).map(|n| n.clamp(min, max));
         }
+        if self.min_width.unwrap_or(144.) > self.max_width.unwrap_or(280.) {
+            if let Some(min) = self.min_width {
+                self.max_width = Some(min);
+            } else {
+                self.min_width = self.max_width;
+            }
+        }
+        self.shrink_delay_ms = self.shrink_delay_ms.map(|v| v.min(3000));
+        self.menu_enter_delay_ms = self.menu_enter_delay_ms.map(|v| v.min(1000));
+        self.menu_exit_delay_ms = self.menu_exit_delay_ms.map(|v| v.min(2000));
+        self.menu_move_ms = self.menu_move_ms.map(|v| v.min(1000));
+    }
+
+    /// An explicit width from an older version remains fixed until opted in.
+    #[cfg(any(target_os = "macos", test))]
+    pub fn width_limits(&self) -> Option<(f64, f64)> {
+        let min = self.min_width.unwrap_or(144.);
+        self.adaptive_width
+            .unwrap_or(self.width.is_none())
+            .then(|| (min, self.max_width.unwrap_or(280.).max(min)))
     }
 }
 
@@ -189,10 +232,19 @@ pub mod geometry {
 
     impl Display {
         pub fn island(&self, settings: &IslandDisplaySettings) -> Rect {
+            self.island_with_width(settings, None)
+        }
+
+        pub fn island_with_width(
+            &self,
+            settings: &IslandDisplaySettings,
+            adaptive: Option<f64>,
+        ) -> Rect {
             let center = self.camera.map_or(self.frame.center(), Rect::center)
                 + settings.offset.unwrap_or(0.);
-            let w = settings
-                .width
+            let w = adaptive
+                .filter(|_| self.camera.is_none())
+                .or(settings.width)
                 .unwrap_or(self.camera.map_or(180., |camera| camera.w));
             let h = settings.height.unwrap_or(
                 self.camera

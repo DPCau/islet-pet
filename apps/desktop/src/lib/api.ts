@@ -57,6 +57,7 @@ export const api = {
   showIsland: (displayId?: string) => invoke<void>("show_island", { displayId }),
   islandPresentation: () => invoke<IslandPresentation>("get_island_presentation"),
   takeBoardHandoff: () => invoke<BoardHandoff | null>("take_board_handoff"),
+  previewIslandMenu: (id: string) => invoke<void>("preview_island_menu", { id }),
   islandDisplays: () => invoke<IslandDisplay[]>("get_island_displays"),
   saveIslandDisplay: (id: string, display: IslandDisplaySettings, resetGeometry = false) =>
     invoke<SettingsView>("save_island_display", { id, display, resetGeometry }),
